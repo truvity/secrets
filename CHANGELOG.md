@@ -5,6 +5,20 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/pki`: `Contract.WithClock` and `ExpiringAnchors`.** `TrustAnchors` judges expiry at the contract's clock instead of the wall clock, so a render or a golden test that pins it does not start failing on the day a root expires. `ExpiringAnchors(anchors, now, window)` lists the anchors that expire within a window, for a check that warns ahead of that day.
+
+### Changed
+
+- **Behaviour change: `pkg/pki` `TrustAnchors` refuses an expired authored root.** An authored generation in `migration.trustedGenerations` whose certificate has expired is refused, naming the generation to remove, as an expired external root already was.
+
+### Documented
+
+- `pkg/pki`: what the symlink check on a trust anchor's file does not cover. The artifact directory itself (or an `--artifacts` override) is followed; a link swapped in between the check and the read is followed; through a file system without `fs.ReadLinkFS` a link is not detected. The SHA-256 pin of an external anchor and the re-derivation of an authored one bound all three.
+
 ## v0.54.1
 
 - Dependency updates.
