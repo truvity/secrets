@@ -25,6 +25,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -143,6 +144,9 @@ type (
 		// fsys, when set, is where committed ceremony artifacts are read
 		// from ([LoadFS]): paths are relative to its root, which is dir.
 		fsys fs.FS
+		// clock, when set, is the time trust anchors are judged at
+		// ([Contract.WithClock]); time.Now otherwise.
+		clock func() time.Time
 	}
 
 	// Global is the crypto policy every authority and every leaf in the
@@ -644,6 +648,26 @@ func LoadFS(fsys fs.FS, name, dir string) (*Contract, error) {
 	}
 
 	return &contract, nil
+}
+
+// WithClock returns a copy of the contract that judges its trust anchors'
+// expiry at now() rather than at the wall clock: a render or golden test
+// pins it, so it does not start failing on the day a root expires, and a
+// check can ask about a date ahead ([ExpiringAnchors]).
+func (c *Contract) WithClock(now func() time.Time) *Contract {
+	clone := *c
+	clone.clock = now
+
+	return &clone
+}
+
+// now is the time trust anchors are judged at.
+func (c *Contract) now() time.Time {
+	if c.clock != nil {
+		return c.clock()
+	}
+
+	return time.Now()
 }
 
 // WithFS returns a copy of the contract whose committed artifacts are read

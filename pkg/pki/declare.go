@@ -396,6 +396,18 @@ func (c *Contract) fsRelative(p string) string {
 // directories, then a regular file, no symlink anywhere. A path that is
 // clean on paper but reaches outside the repository through a link is
 // refused, never read.
+//
+// What this does not cover (INF-2186, documented rather than closed; the
+// SHA-256 pin of every external anchor and the re-derivation of every
+// authored one bound all three, since a file reached any other way must
+// still be the very certificate pinned or authored):
+//   - The walk starts BELOW the artifact directory: that directory itself,
+//     or an --artifacts override, may be a symlink and is followed.
+//   - Each element is checked, then the file is read: a link swapped in
+//     between the two (a time-of-check to time-of-use window) is followed.
+//   - Through a file system that cannot report links (no fs.ReadLinkFS, see
+//     lstatArtifact), a symlink looks like what it points at and is
+//     followed.
 func (c *Contract) readRegularArtifact(relative string) ([]byte, error) {
 	elements := strings.Split(relative, "/")
 
@@ -420,6 +432,14 @@ func (c *Contract) readRegularArtifact(relative string) ([]byte, error) {
 	return c.readArtifactFile(c.ArtifactPath(relative))
 }
 
+// lstatArtifact reports p without following a final symlink: os.Lstat on
+// disk, fs.Lstat through the contract's file system. fs.Lstat falls back to
+// Stat, which follows links, when that file system does not implement
+// fs.ReadLinkFS (os.DirFS does; a wrapper such as a caller's overlay of
+// generated files may not), so there a symlinked anchor is not detected. It
+// is not refused: such a caller (kernel's cfg content, through WithFS) has
+// no way to report a link, and the pin bounds what a link could deliver
+// (readRegularArtifact).
 func (c *Contract) lstatArtifact(p string) (fs.FileInfo, error) {
 	if c.fsys == nil {
 		return os.Lstat(p)
