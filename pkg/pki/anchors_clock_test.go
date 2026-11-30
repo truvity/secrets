@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// INF-2186 (1): anchors are judged at the contract's clock, not the wall
+// Anchors are judged at the contract's clock, not the wall
 // clock, so a render that pins it does not start failing on the day a root
 // expires; and an authored root is held to its expiry as an external one is.
 

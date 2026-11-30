@@ -397,7 +397,7 @@ func (c *Contract) fsRelative(p string) string {
 // clean on paper but reaches outside the repository through a link is
 // refused, never read.
 //
-// What this does not cover (INF-2186, documented rather than closed; the
+// What this does not cover (documented rather than closed; the
 // SHA-256 pin of every external anchor and the re-derivation of every
 // authored one bound all three, since a file reached any other way must
 // still be the very certificate pinned or authored):
