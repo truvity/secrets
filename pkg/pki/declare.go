@@ -437,7 +437,7 @@ func (c *Contract) readRegularArtifact(relative string) ([]byte, error) {
 // Stat, which follows links, when that file system does not implement
 // fs.ReadLinkFS (os.DirFS does; a wrapper such as a caller's overlay of
 // generated files may not), so there a symlinked anchor is not detected. It
-// is not refused: such a caller (kernel's cfg content, through WithFS) has
+// is not refused: such a caller (an overlay of generated files, through WithFS) has
 // no way to report a link, and the pin bounds what a link could deliver
 // (readRegularArtifact).
 func (c *Contract) lstatArtifact(p string) (fs.FileInfo, error) {
