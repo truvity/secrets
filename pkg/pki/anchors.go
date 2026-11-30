@@ -39,6 +39,12 @@ type TrustAnchor struct {
 // self-signed. A generation listed before its ceremony ran is a promise
 // nothing can keep, so it is an error rather than an empty anchor -- every
 // trust bundle is built from this list.
+//
+// An anchor, authored or external, that has expired by the contract's clock
+// ([Contract.WithClock], the wall clock by default) is refused: a bundle
+// must not carry a root that no longer means anything. A caller that must
+// not start failing on that day pins the clock and warns ahead of it with
+// [ExpiringAnchors].
 func (c *Contract) TrustAnchors() ([]TrustAnchor, error) {
 	anchors := make([]TrustAnchor, 0, len(c.Migration.TrustedGenerations)+len(c.Migration.TrustedExternal))
 
@@ -46,6 +52,8 @@ func (c *Contract) TrustAnchors() ([]TrustAnchor, error) {
 	// is an authored root, or another external one, is refused rather
 	// than distributed twice.
 	trusted := map[string]string{}
+
+	now := c.now()
 
 	for _, id := range c.Migration.TrustedGenerations {
 		generation := c.RootGeneration(id)
@@ -60,11 +68,14 @@ func (c *Contract) TrustAnchors() ([]TrustAnchor, error) {
 			return nil, err
 		}
 
+		if anchor.NotAfter.Before(now) {
+			return nil, fmt.Errorf("pki: generation %q: certificate expired at %s: remove it from migration.trustedGenerations",
+				anchor.GenerationID, anchor.NotAfter.UTC().Format(time.RFC3339))
+		}
+
 		trusted[strings.ToUpper(anchor.FingerprintSHA256)] = anchor.GenerationID
 		anchors = append(anchors, *anchor)
 	}
-
-	now := time.Now()
 
 	for _, external := range c.Migration.TrustedExternal {
 		anchor, err := c.loadExternalAnchor(external, now)
@@ -169,6 +180,24 @@ func checkSelfSigned(certificate *x509.Certificate) error {
 	}
 
 	return nil
+}
+
+// ExpiringAnchors is the anchors whose certificate expires within the
+// window after now, in their order: what a check warns about before
+// [Contract.TrustAnchors] starts refusing them. An anchor already expired
+// at now is included too.
+func ExpiringAnchors(anchors []TrustAnchor, now time.Time, window time.Duration) []TrustAnchor {
+	var out []TrustAnchor
+
+	deadline := now.Add(window)
+
+	for _, anchor := range anchors {
+		if anchor.NotAfter.Before(deadline) {
+			out = append(out, anchor)
+		}
+	}
+
+	return out
 }
 
 // TrustBundlePEM is the one set of CA certificates every client of the
