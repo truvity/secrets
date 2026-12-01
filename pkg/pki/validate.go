@@ -66,6 +66,10 @@ func (c *Contract) Validate() error {
 		}
 	}
 
+	if err := c.successorsValid(); err != nil {
+		return err
+	}
+
 	if err := c.TrustDomains.dnsApart(); err != nil {
 		return err
 	}
@@ -429,18 +433,104 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, global, leafDefault, leafMaximum)
 }
 
+// successorsValid checks every DNS domain that declares itself a successor
+// ([DNSTrustDomain.SuccessorOf], ADR 0010): it names another DNS domain of
+// the contract, one that is not a successor itself and has no other
+// successor; its suffix and name-constraint entries equal the
+// predecessor's, so the pair can sign exactly the names one could; and
+// neither of its mounts is the predecessor's, so the two chains never share
+// a default issuer, URLs or a CRL. Its own name and its intermediate's
+// issuer name are distinct from the predecessor's as every domain's are
+// ([claimName]); its issuing CAs' issuer names follow from the latter.
+func (c *Contract) successorsValid() error {
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].successorOf"
+
+		if domain.SuccessorOf == domain.Name {
+			return fmt.Errorf("pki: %s names the domain itself", path)
+		}
+
+		predecessor := c.DNSTrustDomain(domain.SuccessorOf)
+		if predecessor == nil {
+			if c.URITrustDomain(domain.SuccessorOf) != nil {
+				return fmt.Errorf("pki: %s %q is a uri trust domain: a dns domain succeeds a dns domain only", path, domain.SuccessorOf)
+			}
+
+			return fmt.Errorf("pki: %s %q is no dns trust domain of the contract", path, domain.SuccessorOf)
+		}
+
+		if predecessor.SuccessorOf != "" {
+			return fmt.Errorf("pki: %s %q is itself the successor of %s: a successor has no successor until its own predecessor is removed",
+				path, predecessor.Name, predecessor.SuccessorOf)
+		}
+
+		for j := range c.TrustDomains.DNS {
+			other := &c.TrustDomains.DNS[j]
+			if j != i && other.SuccessorOf == domain.SuccessorOf {
+				return fmt.Errorf("pki: %s and %s both succeed %s: one rotation at a time per domain",
+					domain.Name, other.Name, predecessor.Name)
+			}
+		}
+
+		if domain.Suffix != predecessor.Suffix {
+			return fmt.Errorf("pki: trustDomains.dns[%s].suffix %q differs from its predecessor %s's %q: a successor's suffix equals it",
+				domain.Name, domain.Suffix, predecessor.Name, predecessor.Suffix)
+		}
+
+		if !sameNames(domain.DomainIntermediate.PermittedDNSDomains, predecessor.DomainIntermediate.PermittedDNSDomains) {
+			return fmt.Errorf("pki: trustDomains.dns[%s].domainIntermediate.permittedDnsDomains %v differs from its predecessor %s's %v: "+
+				"a successor's name constraint equals it, neither wider nor narrower",
+				domain.Name, domain.DomainIntermediate.PermittedDNSDomains, predecessor.Name, predecessor.DomainIntermediate.PermittedDNSDomains)
+		}
+
+		if domain.DomainMountPath() == predecessor.DomainMountPath() {
+			return fmt.Errorf("pki: trustDomains.dns[%s] shares its domain mount %s with its predecessor %s: a successor has mounts of its own",
+				domain.Name, domain.DomainMountPath(), predecessor.Name)
+		}
+
+		if domain.IssuingMountPath() == predecessor.IssuingMountPath() {
+			return fmt.Errorf("pki: trustDomains.dns[%s] shares its issuing mount %s with its predecessor %s: a successor has mounts of its own",
+				domain.Name, domain.IssuingMountPath(), predecessor.Name)
+		}
+	}
+
+	return nil
+}
+
+// sameNames reports whether two lists of DNS names hold the same names,
+// in any order.
+func sameNames(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
 // dnsApart refuses two DNS trust domains whose names overlap: a suffix, or
 // a name-constraint entry, of one equal to, under or above a suffix or entry
 // of the other. With [TrustDomains.rolesApart] and the derivation's check of
 // catalog names, no role of one domain signs a name under another's. The
 // chain of an unconstrained domain carries no constraint at all: its roles
 // are its only fence.
+//
+// A declared predecessor and successor are the one pair it admits: their
+// names are equal by [Contract.successorsValid], and every third domain is
+// still kept apart from both.
 func (t TrustDomains) dnsApart() error {
 	for i := range t.DNS {
 		a := &t.DNS[i]
 
 		for j := i + 1; j < len(t.DNS); j++ {
 			b := &t.DNS[j]
+			if declaredPair(a, b) {
+				continue
+			}
 
 			for _, x := range a.names() {
 				for _, y := range b.names() {
@@ -485,13 +575,22 @@ func (t TrustDomains) rolesApart() error {
 
 // otherDomainName reports the first DNS domain other than own, and its
 // suffix or constraint entry, that name (a leading "*." dropped) is equal
-// to, under or above.
+// to, under or above. own's declared predecessor or successor is not
+// another domain here: the pair signs the same names, as one domain would.
 func (t TrustDomains) otherDomainName(own, name string) (string, string, bool) {
 	name = strings.TrimPrefix(name, "*.")
 
+	var ownDomain *DNSTrustDomain
+
+	for i := range t.DNS {
+		if t.DNS[i].Name == own {
+			ownDomain = &t.DNS[i]
+		}
+	}
+
 	for i := range t.DNS {
 		other := &t.DNS[i]
-		if other.Name == own {
+		if other.Name == own || (ownDomain != nil && declaredPair(ownDomain, other)) {
 			continue
 		}
 

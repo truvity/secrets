@@ -248,8 +248,17 @@ type (
 	// domain intermediate the root signs, the lifetimes of everything
 	// under it, and the leaf roles its environments' mounts offer.
 	DNSTrustDomain struct {
-		Name   string `yaml:"name"`
-		Suffix string `yaml:"suffix"`
+		Name string `yaml:"name"`
+		// SuccessorOf, set, names the live DNS domain of this contract this
+		// one replaces (ADR 0010): its suffix and name constraint equal the
+		// predecessor's, and it is kept apart from every other domain as
+		// any domain is. Everything else is its own: its name, its mounts,
+		// its issuer names, its cluster issuer, and its pending-then-signed
+		// lifecycle. The two derive side by side until the predecessor is
+		// removed, in the change that drops this field. One successor per
+		// domain at a time, and a successor has no successor of its own.
+		SuccessorOf string `yaml:"successorOf,omitempty"`
+		Suffix      string `yaml:"suffix"`
 		// RootGeneration is the root generation that signs this domain's
 		// intermediate. It must be an active one to derive; a preparing or
 		// retiring one validates (a rotation names the next root before it
@@ -904,6 +913,28 @@ func (c *Contract) DNSTrustDomain(name string) *DNSTrustDomain {
 	}
 
 	return nil
+}
+
+// Successor returns the DNS trust domain that declares itself the
+// successor of the one named ([DNSTrustDomain.SuccessorOf]), or nil.
+func (c *Contract) Successor(name string) *DNSTrustDomain {
+	return c.TrustDomains.successor(name)
+}
+
+func (t TrustDomains) successor(name string) *DNSTrustDomain {
+	for i := range t.DNS {
+		if t.DNS[i].SuccessorOf != "" && t.DNS[i].SuccessorOf == name {
+			return &t.DNS[i]
+		}
+	}
+
+	return nil
+}
+
+// declaredPair reports whether a and b are a declared predecessor and
+// successor, in either order: the one pair whose names may be equal.
+func declaredPair(a, b *DNSTrustDomain) bool {
+	return (a.SuccessorOf != "" && a.SuccessorOf == b.Name) || (b.SuccessorOf != "" && b.SuccessorOf == a.Name)
 }
 
 // Reaches reports whether environment gets an issuing CA in this domain:
