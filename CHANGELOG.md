@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/pki`: `successorOf`, a successor DNS trust domain for rotating an intermediate (ADR 0010, decision 1).** A DNS domain may declare itself the successor of one live DNS domain of the same contract: same suffix, same name-constraint entries, and its own name, intermediate issuer name, mounts and cluster issuer. The two derive side by side, the successor pending until its intermediate is signed, so an intermediate is replaced without an issuance gap. `Validate` refuses a successor that names itself, no DNS domain, or a successor; a second successor of one domain; a suffix or constraint that differs from the predecessor's (nested, wider, narrower or dropped); and a `domainMount` or `issuingMount` equal to the predecessor's. The separation checks (`dnsApart`, `rolesApart`, the derivation's catalog check) admit exactly the declared pair; every third domain is still kept apart from both. `DeriveWith` and `pkg/estate` refuse a predecessor listed as pending, and `pkg/estate` a successor whose cluster issuer is its predecessor's. `Contract.Successor(name)` returns a domain's declared successor. A contract without `successorOf` derives exactly what it did.
+
 ## v0.56.0
 
 ### Added

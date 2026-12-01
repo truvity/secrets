@@ -167,7 +167,14 @@ func (c *Contract) Derive(environments []Environment) (*Derivation, error) {
 // the environment does not have, a zone outside its own domain, two
 // environments whose zones nest in a name-constrained domain, a catalog role
 // with no names, a domain below a generation that is not active, and a
-// pending domain that is no DNS domain or shares its domain mount.
+// pending domain that is no DNS domain, shares its domain mount, or is a
+// predecessor.
+//
+// A successor ([DNSTrustDomain.SuccessorOf]) derives like any other domain,
+// independently of its predecessor: pending until its intermediate is
+// signed, then in full beside it, each with its own mounts and issuers. A
+// catalog name of either may be one of the other's names, and no third
+// domain's.
 //
 // Each domain derives under its own root generation: with several active
 // generations (one root per party), a domain's intermediate, its artifacts
@@ -280,8 +287,8 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 type environmentZone struct{ environment, zone string }
 
 // pendingDomains checks DeriveOptions.PendingDomains and returns it as a
-// set: each a DNS trust domain, named once, with a domain mount no other
-// domain shares. A shared mount is refused because its default issuer, its
+// set: each a DNS trust domain, named once, no other domain's predecessor,
+// with a domain mount no other domain shares. A shared mount is refused because its default issuer, its
 // URLs and its CRL belong to whichever domain is authored first, and
 // signing a pending one would move them.
 func (c *Contract) pendingDomains(names []string) (map[string]bool, error) {
@@ -298,6 +305,15 @@ func (c *Contract) pendingDomains(names []string) (map[string]bool, error) {
 		}
 
 		pending[name] = true
+
+		// A predecessor is live by definition: pending, it would derive
+		// nothing, and every environment it reaches would lose its issuing
+		// CAs, roles and logins before its successor is signed (ADR 0010).
+		if successor := c.Successor(name); successor != nil {
+			return nil, fmt.Errorf("pki: pending domain %s is the predecessor of %s: "+
+				"a predecessor stays signed until it is removed; the successor is the one that is pending",
+				name, successor.Name)
+		}
 
 		for i := range c.TrustDomains.DNS {
 			other := &c.TrustDomains.DNS[i]

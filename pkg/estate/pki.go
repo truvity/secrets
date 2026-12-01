@@ -293,6 +293,10 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 		return err
 	}
 
+	if err := checkSuccessorIssuers(in); err != nil {
+		return err
+	}
+
 	known := make(map[string]bool, len(clusters)+len(desired.Namespaces))
 	for name := range clusters {
 		known[name] = true
@@ -330,9 +334,12 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 	return nil
 }
 
-// checkPendingDomains refuses a pending private or origin domain, and a
-// pending domain whose intermediate's artifact is committed: listing a
-// signed domain as pending would drop its issuing CAs, roles and logins.
+// checkPendingDomains refuses a pending private or origin domain, a pending
+// predecessor, and a pending domain whose intermediate's artifact is
+// committed: listing a signed domain as pending would drop its issuing CAs,
+// roles and logins. A predecessor is the live half of a rotation (ADR
+// 0010): re-pointing it and listing it as pending is the issuance outage
+// the successor exists to avoid.
 func checkPendingDomains(in *PKI) error {
 	if len(in.PendingDomains) == 0 {
 		return nil
@@ -341,6 +348,11 @@ func checkPendingDomains(in *PKI) error {
 	for _, name := range in.PendingDomains {
 		if name == in.Private || name == in.Origin {
 			return fmt.Errorf("estate: trust domain %s cannot be pending: the private and origin domains are signed before anything else", name)
+		}
+
+		if successor := in.Contract.Successor(name); successor != nil {
+			return fmt.Errorf("estate: trust domain %s cannot be pending: it is the predecessor of %s and stays signed until it is removed; list %s as pending instead",
+				name, successor.Name, successor.Name)
 		}
 
 		// An unknown name is the derivation's to refuse.
@@ -361,6 +373,29 @@ func checkPendingDomains(in *PKI) error {
 
 		if signed {
 			return fmt.Errorf("estate: trust domain %s is pending, but its intermediate is committed at %s: drop it from PKI.PendingDomains", name, spec.ArtifactPath)
+		}
+	}
+
+	return nil
+}
+
+// checkSuccessorIssuers refuses a successor domain whose cluster issuer is
+// its predecessor's: each has its own, so consumers switch from one to the
+// other environment by environment, and the predecessor's login keeps
+// signing through its own chain until then (ADR 0010).
+func checkSuccessorIssuers(in *PKI) error {
+	for i := range in.Contract.TrustDomains.DNS {
+		domain := &in.Contract.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" {
+			continue
+		}
+
+		issuer, ok := in.ClusterIssuers[domain.Name]
+		predecessorIssuer, predecessorOK := in.ClusterIssuers[domain.SuccessorOf]
+
+		if ok && predecessorOK && issuer == predecessorIssuer {
+			return fmt.Errorf("estate: trust domain %s has the cluster issuer %q of its predecessor %s: a successor has a cluster issuer of its own",
+				domain.Name, issuer, domain.SuccessorOf)
 		}
 	}
 

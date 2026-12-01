@@ -179,6 +179,73 @@ say, that reaches only the environments that vendor runs in, its
 intermediate constrained to its own suffix so its chain can sign nothing
 under another's.
 
+### A successor domain, for rotating an intermediate
+
+A live DNS domain's intermediate is replaced by declaring a **successor**
+beside it ([ADR 0010](decisions/0010-successor-and-imported-intermediates.md)),
+never by re-pointing the live domain at a new root generation: re-pointed,
+the domain is pending until its new artifact is committed, and a pending
+domain derives nothing, so every environment it reaches would stop issuing
+for the gap.
+
+```yaml
+trustDomains:
+  dns:
+    - name: vendor-a
+      suffix: vendor-a.private
+      rootGeneration: vendor-a-root-2026-01
+      namespace: vendor-a
+      domainIntermediate:
+        name: vendor-a-intermediate-2026-01
+        permittedDnsDomains: [vendor-a.private]
+        # ...
+    - name: vendor-a-2027
+      successorOf: vendor-a
+      suffix: vendor-a.private
+      rootGeneration: vendor-a-root-2027-01
+      namespace: vendor-a
+      domainIntermediate:
+        name: vendor-a-intermediate-2027-01   # the generation is in the name
+        permittedDnsDomains: [vendor-a.private]
+        # ...
+```
+
+`Validate` holds a successor to these rules:
+
+- `successorOf` names another DNS domain of the same contract (not itself,
+  not a URI domain), one that is not a successor itself and has no other
+  successor: one rotation at a time per domain, and a successor has no
+  successor until its own predecessor is removed.
+- Its `suffix` equals the predecessor's, and its
+  `domainIntermediate.permittedDnsDomains` holds the same entries (in any
+  order): not nested, not wider, not narrower, not dropped. During the
+  overlap the two chains sign exactly the names one could.
+- Everything else is its own: its name, its intermediate's issuer name (and
+  so `<issuer>-<environment>` for each issuing CA), and both mounts. The
+  defaults (`pki-<name>`) already differ; an authored `domainMount` or
+  `issuingMount` equal to the predecessor's is refused. It may sit in the
+  predecessor's party namespace or another, and name the same or another
+  root generation.
+- The pair is the one overlap the separation rules admit: the two are not
+  held apart from each other, a `static` role of either may sign the
+  other's names, and so may a `catalog` name at derive time. Every third
+  domain is kept apart from both, as before.
+
+Each of the two derives on its own. The successor is pending
+(`DeriveOptions.PendingDomains`) until its intermediate is signed, and then
+derives in full beside the predecessor; the predecessor derives exactly what
+it did before the successor was declared. A predecessor is never pending:
+`DeriveWith` refuses it, and so does `pkg/estate`, which also refuses a
+successor whose cluster issuer is its predecessor's. The environments take a
+zone for the successor under its own name.
+
+The rotation is four changes: add the successor, pending; commit its signed
+intermediate (both issue in every environment they reach); switch
+consumers to the successor's cluster issuer, environment by environment;
+once the predecessor's last leaf has expired, remove the predecessor (a
+reviewed delete) and drop `successorOf` in the same change. The successor
+keeps its name.
+
 **`trustDomains.uri`** is a workload-identity shape (a URI name constraint
 instead of a DNS one): no DNS suffix, no per-role name patterns, one role
 signing a URI SAN alone, and an **explicit per-environment allow-list**
@@ -498,7 +565,9 @@ constraint entry beside it to lie outside it. It refuses two DNS domains
 whose suffixes or constraint entries are equal or nested, and a `static`
 pattern that is equal to, under or above another DNS domain's suffix or
 entry; the derivation refuses a `catalog` name the same way, with a leading
-`*.` dropped. A role's names need not sit under its own suffix: an
+`*.` dropped. A declared predecessor and successor are the one exception:
+their names are equal by rule, and each is not "another" domain to the
+other (see "A successor domain, for rotating an intermediate"). A role's names need not sit under its own suffix: an
 unconstrained domain's roles are its only fence.
 
 `DeriveWith` takes `DeriveOptions` as well. `PendingDomains` names the DNS
@@ -508,7 +577,7 @@ its zone. It derives a `PendingIntermediate` in `Derivation.Pending`: its
 domain mount's path, description and lease, and its key's name and subject.
 That is phase A of its ceremony, which `apply.BootstrapEnvironmentCA`
 registers in root under the names `Deploy` later adopts. A pending domain
-needs a domain mount of its own. `Derive` is `DeriveWith` with no options.
+needs a domain mount of its own, and is never another domain's predecessor. `Derive` is `DeriveWith` with no options.
 
 The result is a `Derivation`: `Domains` (the domain intermediates, `external`
 issuers whose committed artifact is at `ArtifactPath`) and `Issuing` (each
