@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`openbao-consumers`: the `IssuanceCsiDriverSpiffeMountFailing` alert.** A critical alert (`alerts.rules.csiDriverSpiffeMountFailing`, on by default) when the kubelet's calls to the csi-driver-spiffe driver (`csi_operations_seconds_count`, any status but `OK`) have failed on a node for 5 minutes. A driver whose data directory was removed under it answers every mount with an error while its pod stays Running and Ready, so `IssuanceCsiDriverSpiffeUnavailable` stays silent and workload certificates expire unrenewed. It needs the kubelet's metrics scraped. `clusterLabel` (default empty) names the label the series carry for their cluster: set, the rule groups by it and does not stamp `alerts.ruleLabels`' value of it, so one ruler that reads several clusters' series names the right cluster on each alert. An install that turns `alerts.enabled` on gets the rule; set `alerts.rules.csiDriverSpiffeMountFailing.enabled: false` where the kubelet's metrics are not scraped.
+
 ## v0.55.0
 
 ### Added

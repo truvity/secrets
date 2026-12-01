@@ -364,7 +364,8 @@ kubectl -n shop get deploy,sts,job,cronjob -o jsonpath='{range .items[*]}{.metad
 ```
 
 **4.12 Issuance-chain alerts are on and load.** `IssuanceCertificateNotReady`,
-`IssuanceCsiDriverSpiffeUnavailable`, `IssuanceApproverPolicyUnavailable`,
+`IssuanceCsiDriverSpiffeUnavailable`, `IssuanceCsiDriverSpiffeMountFailing`,
+`IssuanceApproverPolicyUnavailable`,
 renewal and expiry rules, `IssuanceMetricsAbsent`; the opt-in denial and CA
 expiry rules need the exports described in
 [trust/issuance.md](trust/issuance.md#what-the-metrics-cover-and-the-gaps).

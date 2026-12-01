@@ -34,6 +34,22 @@
   "summary" `csi-driver-spiffe has unavailable pods`
   "description" `csi-driver-spiffe (driver or approver) has pods that are not available in {{ $labels.namespace }}. Workloads scheduled on the affected nodes cannot get their SPIFFE identity.`) }}
 {{- end }}
+{{- if $r.csiDriverSpiffeMountFailing.enabled }}
+{{- $c := $r.csiDriverSpiffeMountFailing }}
+{{- /* The kubelet counts every call its CSI client makes to a driver, by gRPC
+       status. A driver whose data directory is gone answers every
+       NodePublishVolume with an error while its pod stays Running and Ready,
+       so the availability rule above cannot see it. With `clusterLabel` set
+       the sum keeps that label and the rule stops stamping alerts.ruleLabels'
+       value of it, so one ruler that reads several clusters' series names the
+       right one on each alert. */}}
+{{- $by := ternary (printf "%s, node" $c.clusterLabel) "node" (ne $c.clusterLabel "") }}
+{{- $where := ternary (printf " in cluster {{ $labels.%s }}" $c.clusterLabel) "" (ne $c.clusterLabel "") }}
+{{- $rules = append $rules (dict "cfg" $c "alert" "IssuanceCsiDriverSpiffeMountFailing" "keepLabels" (ternary (list $c.clusterLabel) (list) (ne $c.clusterLabel ""))
+  "expr" (printf `sum by (%s) (increase(csi_operations_seconds_count{driver_name=%s,grpc_status_code!="OK"}[%s])) > 0` $by (toJson $c.driverName) $c.window)
+  "summary" (printf `csi-driver-spiffe fails to mount volumes on node {{ $labels.node }}%s` $where)
+  "description" (printf `The kubelet's calls to the %s driver on node {{ $labels.node }}%s have been failing, so pods starting there get no SPIFFE certificate and the ones running keep theirs only until it ends. The driver pod can be Running and Ready while this happens (a lost data directory, for one). Recreate the csi-driver-spiffe pod on that node, then the pods there that use the identity volume; the failing method and status are the method_name and grpc_status_code labels of csi_operations_seconds_count.` $c.driverName $where)) }}
+{{- end }}
 {{- $apEnabled := $r.approverPolicyUnavailable.enabled }}
 {{- if kindIs "invalid" $apEnabled }}{{- $apEnabled = .Values.approverPolicy.enabled }}{{- end }}
 {{- if $apEnabled }}
@@ -76,7 +92,9 @@
 {{- $out := list }}
 {{- range $x := $rules }}
 {{- $cfg := $x.cfg }}
-{{- $labels := mergeOverwrite (deepCopy ($a.ruleLabels | default dict)) (dict "severity" $cfg.severity) (deepCopy ($cfg.labels | default dict)) }}
+{{- $base := deepCopy ($a.ruleLabels | default dict) }}
+{{- range $k := ($x.keepLabels | default list) }}{{- $_ := unset $base $k }}{{- end }}
+{{- $labels := mergeOverwrite $base (dict "severity" $cfg.severity) (deepCopy ($cfg.labels | default dict)) }}
 {{- $ann := mergeOverwrite (dict "summary" $x.summary "description" $x.description) (deepCopy ($cfg.annotations | default dict)) }}
 {{- $out = append $out (dict "alert" $x.alert "expr" $x.expr "for" $cfg.for "labels" $labels "annotations" $ann) }}
 {{- end }}

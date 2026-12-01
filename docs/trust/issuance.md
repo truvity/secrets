@@ -193,6 +193,7 @@ certificate rules to some namespaces or names.
 | `IssuanceCertificateNotReady` | a Certificate is not Ready | 30m | warning | cert-manager `certmanager_certificate_ready_status` |
 | `IssuanceCertificateRequestDenied` (opt-in) | a CertificateRequest has the Denied condition | 5m | critical | kube-state-metrics custom resource state, see below |
 | `IssuanceCsiDriverSpiffeUnavailable` | the csi-driver-spiffe DaemonSet or approver Deployment has unavailable pods | 10m | critical | kube-state-metrics `kube_daemonset_status_number_unavailable`, `kube_deployment_status_replicas_unavailable` |
+| `IssuanceCsiDriverSpiffeMountFailing` | the kubelet's calls to the csi-driver-spiffe driver fail on a node (any status but OK, over `window`, 10m) | 5m | critical | the kubelet's `csi_operations_seconds_count` (needs the kubelet's metrics scraped); alerts per node, and per cluster when `clusterLabel` is set |
 | `IssuanceApproverPolicyUnavailable` | approver-policy has unavailable pods (on with `approverPolicy.enabled`) | 10m | critical | kube-state-metrics `kube_deployment_status_replicas_unavailable` |
 | `IssuanceCertificateExpiringSoon` | fewer than 7 days (`thresholdSeconds`) left on a Certificate | 15m | warning | cert-manager `certmanager_certificate_expiration_timestamp_seconds` |
 | `IssuanceCertificateRenewalOverdue` | the renewal time passed more than 2 hours (`graceSeconds`) ago | 15m | warning | cert-manager `certmanager_certificate_renewal_timestamp_seconds` |

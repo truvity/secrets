@@ -453,6 +453,27 @@ alerts:
       deploymentRegex: cert-manager-csi-driver-spiffe-approver
       labels: {}
       annotations: {}
+    # The kubelet's calls to the csi-driver-spiffe driver fail (the
+    # `csi_operations_seconds_count` series of the kubelet's metrics, status
+    # other than OK) on a node for `window` and the condition holds for `for`.
+    # The driver pod can be Running and Ready while every NodePublishVolume
+    # fails (its data directory removed under it, for one), so the
+    # availability rule above does not see it, and the workload certificates
+    # then expire unrenewed. Needs the kubelet's metrics scraped.
+    # `clusterLabel`: the label the series carry for their cluster. Empty
+    # (default): the rule reads one cluster's series and alerts.ruleLabels
+    # names it. Set (e.g. `k8s_cluster_name`): the rule keeps that label and
+    # does not stamp ruleLabels' value of it, for one ruler that reads the
+    # series of several clusters.
+    csiDriverSpiffeMountFailing:
+      enabled: true
+      for: 5m
+      severity: critical
+      window: 10m
+      driverName: spiffe.csi.cert-manager.io
+      clusterLabel: ""
+      labels: {}
+      annotations: {}
     # approver-policy's Deployment has unavailable replicas: every request
     # for an issuer it owns stays Pending. Default: on with
     # approverPolicy.enabled, off otherwise (empty).

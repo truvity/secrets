@@ -1,0 +1,37 @@
+---
+# Source: openbao-consumers/templates/alerts.yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: openbao-consumers-issuance-alerts
+  namespace: default
+spec:
+  groups:
+  - name: openbao-issuance
+    rules:
+    - alert: IssuanceCsiDriverSpiffeMountFailing
+      annotations:
+        description: The kubelet's calls to the spiffe.csi.cert-manager.io driver on
+          node {{ $labels.node }} in cluster {{ $labels.k8s_cluster_name }} have been
+          failing, so pods starting there get no SPIFFE certificate and the ones running
+          keep theirs only until it ends. The driver pod can be Running and Ready while
+          this happens (a lost data directory, for one). Recreate the csi-driver-spiffe
+          pod on that node, then the pods there that use the identity volume; the failing
+          method and status are the method_name and grpc_status_code labels of csi_operations_seconds_count.
+        summary: csi-driver-spiffe fails to mount volumes on node {{ $labels.node }}
+          in cluster {{ $labels.k8s_cluster_name }}
+      expr: sum by (k8s_cluster_name, node) (increase(csi_operations_seconds_count{driver_name="spiffe.csi.cert-manager.io",grpc_status_code!="OK"}[10m]))
+        > 0
+      for: 5m
+      labels:
+        severity: critical
+    - alert: IssuanceMetricsAbsent
+      annotations:
+        description: No certmanager_* series is being scraped, so the certificate alerts
+          cannot fire. cert-manager is down or is no longer scraped.
+        summary: cert-manager's metrics are absent
+      expr: absent(certmanager_clock_time_seconds)
+      for: 15m
+      labels:
+        k8s_cluster_name: shared
+        severity: warning

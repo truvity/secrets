@@ -38,6 +38,22 @@ spec:
       labels:
         severity: critical
         team: platform
+    - alert: IssuanceCsiDriverSpiffeMountFailing
+      annotations:
+        description: The kubelet's calls to the spiffe.csi.cert-manager.io driver on
+          node {{ $labels.node }} have been failing, so pods starting there get no SPIFFE
+          certificate and the ones running keep theirs only until it ends. The driver
+          pod can be Running and Ready while this happens (a lost data directory, for
+          one). Recreate the csi-driver-spiffe pod on that node, then the pods there
+          that use the identity volume; the failing method and status are the method_name
+          and grpc_status_code labels of csi_operations_seconds_count.
+        summary: csi-driver-spiffe fails to mount volumes on node {{ $labels.node }}
+      expr: sum by (node) (increase(csi_operations_seconds_count{driver_name="spiffe.csi.cert-manager.io",grpc_status_code!="OK"}[10m]))
+        > 0
+      for: 5m
+      labels:
+        severity: critical
+        team: platform
     - alert: IssuanceCertificateExpiringSoon
       annotations:
         description: Certificate {{ $labels.namespace }}/{{ $labels.name }} ends in
