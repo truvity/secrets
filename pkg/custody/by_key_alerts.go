@@ -35,11 +35,11 @@ const (
 
 	alertQueueProtocol = "sqs"
 
-	// readOnlyRuleState lets the by-key and access-denied rules see read-only
-	// management events too (DescribeKey, GetKeyPolicy, GetPublicKey). Plain
-	// ENABLED, the default, delivers only write events from CloudTrail. It
-	// needs a trail logging management events with ReadWriteType All or
-	// ReadOnly.
+	// readOnlyRuleState lets the by-key and access-denied rules see the
+	// Describe/Get/List calls too (DescribeKey, GetKeyPolicy, GetPublicKey),
+	// which plain ENABLED, the default, drops. Other read-only calls such as
+	// Sign already reach plain ENABLED rules. It needs a trail logging
+	// management events with ReadWriteType All or ReadOnly.
 	readOnlyRuleState = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
 )
 

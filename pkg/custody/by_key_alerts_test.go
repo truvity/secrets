@@ -176,12 +176,14 @@ func TestNoAccessDeniedRuleWithoutAnAlertQueue(t *testing.T) {
 }
 
 // The by-key and access-denied rules see read-only management events; the Sign
-// rule keeps the default state (its events are all writes).
+// rule keeps the default state: Sign and the strict-root calls are not
+// Describe/Get/List calls, which are the only ones plain ENABLED drops (the
+// 2026-11-29 root signings did trigger it).
 func TestByKeyAndAccessDeniedRulesSeeReadOnlyEvents(t *testing.T) {
 	for _, rule := range deploy(t, byKeyArgs())["aws:cloudwatch/eventRule:EventRule"] {
 		name := rule.Inputs["name"].StringValue()
 		if name == testAlertName {
-			assert.False(t, rule.Inputs["state"].HasValue() && rule.Inputs["state"].StringValue() != "", "the Sign rule keeps the default state")
+			assert.False(t, rule.Inputs["state"].HasValue() && rule.Inputs["state"].StringValue() != "", "the Sign rule keeps the default state: Sign reaches plain ENABLED rules")
 			continue
 		}
 		assert.Equal(t, readOnlyRuleState, rule.Inputs["state"].StringValue(), name)
