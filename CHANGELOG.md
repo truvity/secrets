@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Fixed
+
+- **`pkg/apply`: phase A waits for the namespace it registers into.** `BootstrapEnvironmentCA` registered its mount and certificate request with no dependency on the `Namespace` resource that `Deploy`, in the same program, creates for them; Pulumi created both in parallel, and on a fresh apply a pending domain's mount in a party namespace could reach the server first and fail (`POST /v1/sys/mounts/<mount>` in `<vendor>`: 404 "namespace not found"). Called with the provider `Deploy` returned (`Result.Provider`, as `pkg/estate/stack` does), it now waits for that namespace, or for the nearest parent of a nested `<vendor>/<env>` path that `Deploy` creates. A project namespace's resource is looked up the same way. Root, a namespace another stack creates, and a provider no `Deploy` made add no dependency. Names, inputs and protection are unchanged, so an existing state sees no diff; every resource `Deploy` itself places in a namespace already waited for it.
+
 ## v0.57.2
 
 ### Fixed
