@@ -206,6 +206,26 @@ func (a *applier) issuer(s *scope, mount *pkiMount, desired *model.PKIIssuer) (*
 		imported    pulumi.Resource
 	)
 
+	// Imported by the party that holds the root (ADR 0010): the key and its
+	// request are this run's, the certificate is not. The issuer the party
+	// named is adopted by name; the caller verified it before declaring it.
+	if desired.Imported {
+		a.result.CertificateRequests[desired.Name] = csr.Csr
+
+		named, err := pkisecret.NewSecretBackendIssuer(a.c, a.name(desired.Name+"-issuer"), &pkisecret.SecretBackendIssuerArgs{
+			Namespace:  s.arg,
+			Backend:    mount.path,
+			IssuerRef:  pulumi.String(desired.Name),
+			IssuerName: pulumi.String(desired.Name),
+			Usage:      pulumi.String(importedIssuerUsage),
+		}, authority(s.base, s.created, csr)...)
+		if err != nil {
+			return nil, fmt.Errorf("name %s: %w", where, err)
+		}
+
+		return &pkiIssuer{mount: mount, resource: named}, nil
+	}
+
 	if desired.External {
 		a.result.CertificateRequests[desired.Name] = csr.Csr
 

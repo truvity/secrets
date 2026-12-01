@@ -663,8 +663,10 @@ migration:
       sha256: 4F0C...                       # the certificate's SHA-256 (DER), hex
 ```
 
-An external anchor signs nothing here and nothing here is declared under
-it. Nothing about it is re-derived from this contract, so `TrustAnchors`
+An external anchor signs nothing here, and nothing here is declared under
+it unless a DNS trust domain names it in `externalRoot` ([below](#a-domain-under-an-external-root-imported-by-the-party);
+ADR 0010 narrows ADR 0009 for those roots alone). Nothing about it is
+re-derived from this contract, so `TrustAnchors`
 holds the file to the shape every authored root has, and refuses it
 unless it is:
 
@@ -684,6 +686,95 @@ given. `Validate` checks the list whatever else the contract leaves out,
 and refuses a name that is an authored generation, a duplicate name, one
 digest under two names, a path outside the artifact directory, and a
 digest that is not 64 hex digits.
+
+### A domain under an external root, imported by the party
+
+A DNS trust domain may be declared under a `migration.trustedExternal`
+root instead of an authored generation
+([ADR 0010](decisions/0010-successor-and-imported-intermediates.md),
+decisions 2 and 4). The party that holds the root signs the domain's
+intermediate in its own repository and imports it itself; nothing of it is
+committed here.
+
+```yaml
+migration:
+  trustedExternal:
+    - name: vendor-b-root-2026-12
+      certificate: external/vendor-b-root-2026-12.pem
+      sha256: 4F0C...
+trustDomains:
+  dns:
+    - name: vendor-b
+      suffix: vendor-b.private
+      externalRoot: vendor-b-root-2026-12   # instead of rootGeneration
+      namespace: vendor-b                    # required with externalRoot
+      domainIntermediate:
+        name: vendor-b-intermediate-2026-12
+        maxPathLen: 1                        # 1 or more: an issuing CA sits below
+        permittedDnsDomains: [vendor-b.private]
+        # ...
+```
+
+`Validate` refuses an `externalRoot` beside a `rootGeneration`, one that
+names an authored generation (declare the domain under it with
+`rootGeneration`) or no `trustedExternal` entry, one without a
+`namespace`, and an intermediate `maxPathLen` below 1. The root's own
+lifetime and path length are the certificate's, so they are checked when
+the import is verified, not here.
+
+The lifecycle:
+
+1. **The server owner's run** makes the mount, the key (`internal`) and the
+   request, as for any pending domain (phase A of
+   [the two-phase ceremony](#the-two-phase-ceremony)), in the domain's
+   namespace, and exports the request under the domain's request output
+   (`stack.Options.DomainCSROutputs`).
+2. **The party** signs that request with its own root in its own
+   repository, where its own contract declares the same domain (same name,
+   suffix and intermediate template) under its authored root generation:
+   `openbaoctl pki sign-intermediate --contract`, committed there.
+3. **The party imports** it into the domain's mount through its own login
+   to its own namespace: `openbaoctl pki import-intermediate`
+   ([ceremony.md](ceremony.md#import-intermediate-a-party-imports-its-own-intermediate)).
+4. **The server owner's next run reads it back before it builds the desired
+   state** (`stack.ReadImports`, with its own login: `apply.LoginServer`)
+   and verifies it (`Contract.VerifyImported`): it chains to the pinned
+   root and to nothing else; the issuer's `key_id` is the mount's key of
+   the intermediate's name, that key's subject key identifier is the
+   certificate's public key's, and the certificate's public key is the
+   request's -- the request this stack exported, as its own state holds it
+   (the caller passes it in, from the stack's request output); and its
+   profile is the declared one: a CA with the declared path length, key
+   usage exactly certificate and CRL signing, the declared subject, critical
+   name constraints equal to the declared ones with every IP range
+   excluded, no alternative name, ECDSA P-384 with SHA-384, a validity
+   inside the root's, no longer than `lifetimes.domainIntermediate`, and
+   valid now. A domain that verifies is passed as
+   `PKI.ImportedDomains` (`DeriveOptions.ImportedDomains`) and derives in
+   full; any other stays pending and derives nothing.
+
+Verified, the domain's intermediate is an **imported** issuer in the model
+(`model.PKIIssuer.Imported`): the key and its request are registered as for
+any intermediate, the certificate import (`set-signed`) is not -- the party
+made it -- and everything after it is: the issuer's name and usage, the
+mount's default issuer, URLs, CRL and tidy, and the issuing CAs it signs
+inside OpenBAO in each `<namespace>/<env>`. Their organization is the
+intermediate's own (the derivation does not read the external root's
+certificate). The pending and the imported domain register the mount and the
+request under the same names with the same inputs, so verifying it creates
+and deletes nothing.
+
+**A domain that verified once does not return to pending on its own.** If a
+run finds its certificate missing or failing verification while any of its
+issuing CAs exists in an environment it reaches, `ReadImports` fails the
+run rather than build the domain as pending, which would delete them. Going
+back to pending is a reviewed change to the inputs. A read that fails is an
+error too, never a pending domain. A domain under an external root is never
+listed in `PKI.PendingDomains` / `DeriveOptions.PendingDomains`: whether it
+is pending is read from the server.
+
+The cost: the domain is live one run after the party's import, and a
+preview of a contract with such a domain needs the server reachable.
 
 ## What this package deliberately does not do
 

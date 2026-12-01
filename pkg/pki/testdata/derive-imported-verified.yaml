@@ -1,0 +1,187 @@
+domains:
+  - domain: vendor-a
+    kind: dns
+    environment: ""
+    namespace: vendor-a
+    mount: pki-vendor-a
+    issuer: example-vendor-a-2026-09
+    commonname: vendor-a.example Intermediate CA
+    organization: Example Org
+    keycurve: P-384
+    ttl: 87600h
+    maxpathlength: 2
+    permitteddnsdomains:
+      - vendor-a.example
+    permitteduridomains: []
+    external: false
+    imported: true
+    signedby: null
+    artifactpath: ""
+    roles: []
+    credentialroles: []
+issuing:
+  - domain: vendor-a
+    kind: dns
+    environment: dev
+    namespace: vendor-a
+    mount: pki-vendor-a
+    issuer: example-vendor-a-2026-09-dev
+    commonname: dev.vendor-a.example Issuing CA
+    organization: Example Org
+    keycurve: P-384
+    ttl: 26280h
+    maxpathlength: 1
+    permitteddnsdomains:
+      - dev.vendor-a.example
+    permitteduridomains: []
+    external: false
+    signedby:
+      namespace: vendor-a
+      mount: pki-vendor-a
+      issuer: example-vendor-a-2026-09
+    artifactpath: ""
+    roles:
+      - name: vendor-a
+        issuer: example-vendor-a-2026-09-dev
+        allowedDomains:
+          - dev.vendor-a.example
+        allowBareDomains: true
+        allowSubdomains: true
+        allowWildcardCertificates: false
+        server: true
+        client: true
+        keyCurve: P-384
+        ttl: 720h
+        maxTtl: 2160h
+        renewBefore: 240h
+    credentialroles: []
+  - domain: vendor-a
+    kind: dns
+    environment: prod
+    namespace: vendor-a
+    mount: pki-vendor-a
+    issuer: example-vendor-a-2026-09-prod
+    commonname: prod.vendor-a.example Issuing CA
+    organization: Example Org
+    keycurve: P-384
+    ttl: 26280h
+    maxpathlength: 1
+    permitteddnsdomains:
+      - prod.vendor-a.example
+    permitteduridomains: []
+    external: false
+    signedby:
+      namespace: vendor-a
+      mount: pki-vendor-a
+      issuer: example-vendor-a-2026-09
+    artifactpath: ""
+    roles:
+      - name: vendor-a
+        issuer: example-vendor-a-2026-09-prod
+        allowedDomains:
+          - prod.vendor-a.example
+        allowBareDomains: true
+        allowSubdomains: true
+        allowWildcardCertificates: false
+        server: true
+        client: true
+        keyCurve: P-384
+        ttl: 720h
+        maxTtl: 2160h
+        renewBefore: 240h
+    credentialroles: []
+party:
+  - path: pki-vendor-a
+    description: vendor-a.example Intermediate CA; signs environment issuing CAs only
+    defaultLeaseTtl: 87600h
+    maxLeaseTtl: 87600h
+    defaultIssuer: example-vendor-a-2026-09
+    issuers:
+      - name: example-vendor-a-2026-09
+        commonName: vendor-a.example Intermediate CA
+        organization: Example Org
+        keyCurve: P-384
+        ttl: 87600h
+        maxPathLength: 2
+        nameConstraints:
+          permittedDnsDomains:
+            - vendor-a.example
+          excludedIpRanges:
+            - 0.0.0.0/0
+            - ::/0
+        imported: true
+pending: []
+vendor-a/dev:
+  - path: pki-vendor-a
+    description: dev.vendor-a.example Issuing CA; the vendor-a chain's leaves in dev
+    defaultLeaseTtl: 720h
+    maxLeaseTtl: 2160h
+    defaultIssuer: example-vendor-a-2026-09-dev
+    issuers:
+      - name: example-vendor-a-2026-09-dev
+        commonName: dev.vendor-a.example Issuing CA
+        organization: Example Org
+        keyCurve: P-384
+        ttl: 26280h
+        maxPathLength: 1
+        nameConstraints:
+          permittedDnsDomains:
+            - dev.vendor-a.example
+          excludedIpRanges:
+            - 0.0.0.0/0
+            - ::/0
+        signedBy:
+          namespace: vendor-a
+          mount: pki-vendor-a
+          issuer: example-vendor-a-2026-09
+    roles:
+      - name: vendor-a
+        issuer: example-vendor-a-2026-09-dev
+        allowedDomains:
+          - dev.vendor-a.example
+        allowBareDomains: true
+        allowSubdomains: true
+        allowWildcardCertificates: false
+        server: true
+        client: true
+        keyCurve: P-384
+        ttl: 720h
+        maxTtl: 2160h
+        renewBefore: 240h
+vendor-a/prod:
+  - path: pki-vendor-a
+    description: prod.vendor-a.example Issuing CA; the vendor-a chain's leaves in prod
+    defaultLeaseTtl: 720h
+    maxLeaseTtl: 2160h
+    defaultIssuer: example-vendor-a-2026-09-prod
+    issuers:
+      - name: example-vendor-a-2026-09-prod
+        commonName: prod.vendor-a.example Issuing CA
+        organization: Example Org
+        keyCurve: P-384
+        ttl: 26280h
+        maxPathLength: 1
+        nameConstraints:
+          permittedDnsDomains:
+            - prod.vendor-a.example
+          excludedIpRanges:
+            - 0.0.0.0/0
+            - ::/0
+        signedBy:
+          namespace: vendor-a
+          mount: pki-vendor-a
+          issuer: example-vendor-a-2026-09
+    roles:
+      - name: vendor-a
+        issuer: example-vendor-a-2026-09-prod
+        allowedDomains:
+          - prod.vendor-a.example
+        allowBareDomains: true
+        allowSubdomains: true
+        allowWildcardCertificates: false
+        server: true
+        client: true
+        keyCurve: P-384
+        ttl: 720h
+        maxTtl: 2160h
+        renewBefore: 240h

@@ -287,6 +287,11 @@ func (a *applier) pkiUnit(s *scope, desired *model.PKIMount) (string, bool, bool
 		switch {
 		case issuer.SelfSigned:
 			members = append(members, Resource{Type: TypePKIRootCert, Name: a.name(issuer.Name + "-certificate")})
+		case issuer.Imported:
+			members = append(members,
+				Resource{Type: TypePKIIntermediateCertRequest, Name: a.name(issuer.Name + "-csr")},
+				Resource{Type: TypePKIIssuer, Name: a.name(issuer.Name + "-issuer")},
+			)
 		default:
 			members = append(members,
 				Resource{Type: TypePKIIntermediateCertRequest, Name: a.name(issuer.Name + "-csr")},

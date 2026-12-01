@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -133,13 +134,18 @@ func (c *Contract) Validate() error {
 		return err
 	}
 
+	if err := c.externalRootsValid(generationLifetimes); err != nil {
+		return err
+	}
+
 	// A leaf is only as good as the trust of whatever verifies it. A
 	// domain that RequireTrusted authored must have its active
 	// generation in the trust bundle, or every leaf it signs is
-	// worthless to that verifier even while the mount looks healthy.
+	// worthless to that verifier even while the mount looks healthy. An
+	// external root is in the bundle by being listed at all.
 	for i := range c.TrustDomains.DNS {
 		domain := &c.TrustDomains.DNS[i]
-		if domain.RequireTrusted && !slices.Contains(c.Migration.TrustedGenerations, domain.RootGeneration) {
+		if domain.RequireTrusted && domain.ExternalRoot == "" && !slices.Contains(c.Migration.TrustedGenerations, domain.RootGeneration) {
 			return fmt.Errorf(
 				"pki: trustDomains.dns[%s].rootGeneration %q is not in migration.trustedGenerations, but the domain requires it",
 				domain.Name, domain.RootGeneration)
@@ -288,6 +294,12 @@ func (c *Contract) defaultRootGenerations() error {
 
 	for i := range c.TrustDomains.DNS {
 		domain := &c.TrustDomains.DNS[i]
+		// A domain under an external root names no generation, and gets
+		// none: rootGeneration beside externalRoot is refused.
+		if domain.ExternalRoot != "" {
+			continue
+		}
+
 		if err := fill("trustDomains.dns["+domain.Name+"]", &domain.RootGeneration); err != nil {
 			return err
 		}
@@ -393,9 +405,27 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 		return fmt.Errorf("pki: %s.suffix %q is not a lower-case DNS name", path, d.Suffix)
 	}
 
-	rootLifetime, rootMaxPathLen, err := checkGenerationRef(path, d.RootGeneration, generations)
-	if err != nil {
-		return err
+	// Under an external root, its lifetime and path length are the
+	// certificate's, read only when the imported intermediate is verified
+	// against it ([Contract.VerifyImported]): here the chain below the
+	// domain intermediate is ordered, and its path length is bounded.
+	rootLifetime, rootMaxPathLen := time.Duration(math.MaxInt64), externalPathLen
+
+	if d.ExternalRoot != "" {
+		if d.RootGeneration != "" {
+			return fmt.Errorf("pki: %s sets both rootGeneration %q and externalRoot %q: a domain is declared under one root", path, d.RootGeneration, d.ExternalRoot)
+		}
+
+		if d.Namespace == "" {
+			return fmt.Errorf("pki: %s.externalRoot needs a namespace: the party imports the intermediate through its own namespace's login", path)
+		}
+	} else {
+		var err error
+
+		rootLifetime, rootMaxPathLen, err = checkGenerationRef(path, d.RootGeneration, generations)
+		if err != nil {
+			return err
+		}
 	}
 
 	if err := validateDomainNamespace(path, d.Namespace); err != nil {
@@ -431,6 +461,34 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 	}
 
 	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, global, leafDefault, leafMaximum)
+}
+
+// externalPathLen stands for the path length of an external root, which
+// validation does not read.
+const externalPathLen = -1
+
+// externalRootsValid refuses a domain's externalRoot that names no
+// migration.trustedExternal entry, or names an authored generation (which
+// is declared with rootGeneration).
+func (c *Contract) externalRootsValid(generations map[string]generationInfo) error {
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.ExternalRoot == "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].externalRoot"
+
+		if _, authored := generations[domain.ExternalRoot]; authored {
+			return fmt.Errorf("pki: %s %q is an authored root generation: declare the domain under it with rootGeneration", path, domain.ExternalRoot)
+		}
+
+		if c.TrustedExternalRoot(domain.ExternalRoot) == nil {
+			return fmt.Errorf("pki: %s %q is no migration.trustedExternal root", path, domain.ExternalRoot)
+		}
+	}
+
+	return nil
 }
 
 // successorsValid checks every DNS domain that declares itself a successor
@@ -657,7 +715,13 @@ func (d DomainIntermediate) validate(path string, global Global, suffix string, 
 		return fmt.Errorf("pki: %s.keyCurve must be %q (global.keyCurve), got %q", path, global.KeyCurve, d.KeyCurve)
 	}
 
-	if d.MaxPathLen < 0 || d.MaxPathLen != rootMaxPathLen-1 {
+	if rootMaxPathLen == externalPathLen {
+		// The root's own bound is checked on the certificate; here, each
+		// environment's issuing CA needs a level below the intermediate.
+		if d.MaxPathLen < 1 {
+			return fmt.Errorf("pki: %s.maxPathLen must be 1 or more: each environment's issuing CA is signed below it", path)
+		}
+	} else if d.MaxPathLen < 0 || d.MaxPathLen != rootMaxPathLen-1 {
 		return fmt.Errorf(
 			"pki: %s.maxPathLen must be %d (one less than its root generation's %d): a domain intermediate spends exactly one level of the root's budget",
 			path, rootMaxPathLen-1, rootMaxPathLen,
