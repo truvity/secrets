@@ -36,6 +36,7 @@ func (a *applier) projectNamespace(parent *scope, project *model.ProjectNamespac
 			return fmt.Errorf("project namespace %s: %w", path, err)
 		}
 
+		a.namespaces[path] = created
 		s.created = created
 		s.inside = options(s.base, pulumi.DependsOn([]pulumi.Resource{created}))
 	}

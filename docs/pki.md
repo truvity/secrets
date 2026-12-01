@@ -436,7 +436,10 @@ this package derives from the contract:
    there. It registers the mount and the request under the names
    `Deploy` will give them (`<namespace>-<mount>` and `<issuer>-csr`), so
    phase B adopts both with no create and no delete; pass the same
-   `Options.Rename` to both.
+   `Options.Rename` to both. Given the provider `Deploy` returned
+   (`Result.Provider`), both wait for the namespace they go into when
+   that `Deploy` creates it, so one program can make a party's namespace
+   and its pending domain's mount on the same fresh apply.
 2. Someone runs `Contract.DNSIntermediateSpec` / `URIIntermediateSpec` /
    `EnvironmentCASpec` to build the `ceremony.IntermediateSpec`, then
    `ceremony.PrepareIntermediate` + `--print-template` to review the exact

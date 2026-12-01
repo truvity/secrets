@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault"
 	"github.com/pulumi/pulumi-vault/sdk/v7/go/vault/identity"
@@ -38,7 +39,9 @@ type (
 		// found in the catalog" error this model exists to prevent.
 		registeredPlugins map[string]*vault.Plugin
 		// namespaces are the Namespace resources registered so far, by
-		// path: a party's per-environment namespace waits for its parent.
+		// path: a party's per-environment namespace waits for its parent,
+		// and [BootstrapEnvironmentCA] in the same program waits for the
+		// namespace it registers into (createdNamespaces).
 		namespaces map[string]pulumi.Resource
 	}
 
@@ -79,6 +82,48 @@ func newApplier(c *pulumi.Context, desired *model.Desired, opts Options) (*appli
 		registeredPlugins: map[string]*vault.Plugin{},
 		namespaces:        map[string]pulumi.Resource{},
 	}, nil
+}
+
+// createdNamespaces are the Namespace resources each [Deploy] registered,
+// by the provider it made: *vault.Provider to a map[string]pulumi.Resource
+// keyed by namespace path. [BootstrapEnvironmentCA] is handed that
+// provider and registers into a namespace by path alone; Pulumi creates
+// resources with no edge between them in parallel, so without this lookup
+// its mount could reach the server before the namespace does ("namespace
+// not found").
+var createdNamespaces sync.Map
+
+// namespaceResource is the Namespace resource the [Deploy] that made
+// provider registered for path, or for the nearest ancestor of path it
+// registered (a namespace it creates waits for its parent's), or nil:
+// root, a namespace another program or stack creates, or no Deploy in
+// this program at all.
+func namespaceResource(provider *vault.Provider, path string) pulumi.Resource {
+	if provider == nil || path == "" {
+		return nil
+	}
+
+	value, ok := createdNamespaces.Load(provider)
+	if !ok {
+		return nil
+	}
+
+	registered, _ := value.(map[string]pulumi.Resource)
+
+	for path != "" {
+		if created := registered[path]; created != nil {
+			return created
+		}
+
+		cut := strings.LastIndex(path, "/")
+		if cut < 0 {
+			break
+		}
+
+		path = path[:cut]
+	}
+
+	return nil
 }
 
 // name applies the caller's Rename to a logical name.

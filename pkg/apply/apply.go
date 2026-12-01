@@ -179,6 +179,10 @@ func Deploy(c *pulumi.Context, desired *model.Desired, opts Options) (*Result, e
 		}
 	}
 
+	// What BootstrapEnvironmentCA, handed this provider, waits for. The
+	// map is complete here and never written again.
+	createdNamespaces.Store(provider, a.namespaces)
+
 	return a.result, nil
 }
 
