@@ -64,10 +64,15 @@ type (
 	}
 
 	// DomainAuthority is one trust domain's intermediate: the first CA under
-	// the root, in a root-namespace mount, carrying the name constraint when
-	// its domain has one.
+	// the root, in a mount of the root namespace or of its party's own
+	// namespace, carrying the name constraint when its domain has one.
 	DomainAuthority struct {
-		TrustDomain      string   `yaml:"trustDomain"`
+		TrustDomain string `yaml:"trustDomain"`
+		// Namespace is the domain's party namespace
+		// (pki.DNSTrustDomain.Namespace), empty for a domain in root: Mount
+		// is a mount of that namespace, and a policy in root names its
+		// paths `<namespace>/<mount>/...`.
+		Namespace        string   `yaml:"namespace,omitempty"`
 		Mount            string   `yaml:"mount"`
 		IssuerName       string   `yaml:"issuerName"`
 		CommonName       string   `yaml:"commonName"`
@@ -211,6 +216,7 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 
 		desired.PKI.Domains = append(desired.PKI.Domains, DomainAuthority{
 			TrustDomain:         domain.Domain,
+			Namespace:           domain.Namespace,
 			Mount:               domain.Mount,
 			IssuerName:          domain.Issuer,
 			CommonName:          domain.CommonName,

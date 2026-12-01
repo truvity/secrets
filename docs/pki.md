@@ -246,6 +246,17 @@ once the predecessor's last leaf has expired, remove the predecessor (a
 reviewed delete) and drop `successorOf` in the same change. The successor
 keeps its name.
 
+A domain in a party namespace, the successor included, keeps that
+namespace in `pkg/estate`'s view (`DomainAuthority.Namespace`). Its signed
+intermediate is the apply's `External` issuer in `<namespace>`, and
+`Desired.SignedChain` loads it as every domain intermediate is loaded:
+`Chains.DomainIntermediate` under the domain's own root generation, never
+as an environment's identity CA. The restore check, whose policy lives in
+root, reads its certificate and issuer record by OpenBAO's namespaced path,
+`<namespace>/<mount>/cert/ca` and `<namespace>/<mount>/issuer/<issuer>/json`,
+as it reads the environments' issuing CAs, and nothing else of the party's
+namespace.
+
 **`trustDomains.uri`** is a workload-identity shape (a URI name constraint
 instead of a DNS one): no DNS suffix, no per-role name patterns, one role
 signing a URI SAN alone, and an **explicit per-environment allow-list**

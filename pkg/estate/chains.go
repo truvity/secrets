@@ -97,12 +97,18 @@ func (d *Desired) signedChain(ctx context.Context, logger *slog.Logger, chains C
 	// Every chain is loaded under its OWN trust domain's root generation:
 	// with one root per party, a domain's intermediate is never looked for
 	// under another party's root.
-	if ref.Namespace != "" {
-		return d.identityChain(ctx, logger, chains, ref)
-	}
-
-	at := slices.IndexFunc(d.PKI.Domains, func(domain DomainAuthority) bool { return domain.IssuerName == ref.Issuer })
+	//
+	// A domain intermediate is in root or in its party's own namespace
+	// (DomainAuthority.Namespace); any other namespaced external issuer is
+	// an environment's root-signed identity CA.
+	at := slices.IndexFunc(d.PKI.Domains, func(domain DomainAuthority) bool {
+		return domain.IssuerName == ref.Issuer && domain.Namespace == ref.Namespace
+	})
 	if at < 0 {
+		if ref.Namespace != "" {
+			return d.identityChain(ctx, logger, chains, ref)
+		}
+
 		return "", fmt.Errorf("estate: %s is no domain intermediate", ref)
 	}
 
@@ -118,9 +124,15 @@ func (d *Desired) signedChain(ctx context.Context, logger *slog.Logger, chains C
 		return "", fmt.Errorf("%s domain intermediate: %w", domain.TrustDomain, err)
 	}
 
-	logger.InfoContext(ctx, "installing a signed domain intermediate",
+	attributes := []any{
 		slog.String("trust_domain", domain.TrustDomain), slog.String("mount", domain.Mount), slog.String("issuer", domain.IssuerName),
-		slog.String("artifact", chain.ArtifactPath), slog.String("fingerprint_sha256", chain.FingerprintSHA256))
+		slog.String("artifact", chain.ArtifactPath), slog.String("fingerprint_sha256", chain.FingerprintSHA256),
+	}
+	if domain.Namespace != "" {
+		attributes = append(attributes, slog.String("namespace", domain.Namespace))
+	}
+
+	logger.InfoContext(ctx, "installing a signed domain intermediate", attributes...)
 
 	return chain.PEM, nil
 }
