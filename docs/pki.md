@@ -798,6 +798,17 @@ The lifecycle:
    mount or namespace, no issuing mount (none exists yet). Once the import
    verifies, the domain is a PKI mount of the namespace and the door's
    grant is every party door's.
+
+   A party namespace whose domains are all pending under a root the
+   server owner authors (none under an external root) gets no door at
+   all: no `PKI.VendorDoors` mount, role or policy there. The server owner
+   signs and imports those intermediates itself, so the party has nothing
+   to do yet, and a door would grant nothing; since the doors are one
+   setting for every party, such a policy would fail the model for every
+   party's door. Once one of those domains is signed and live, its mount
+   is the namespace's and the door appears, with every party door's grant,
+   on the next run. A door that would grant nothing for any other reason
+   is still refused.
 4. **The server owner's next run reads it back before it builds the desired
    state** (`stack.ReadImports`, with its own login: `apply.LoginServer`)
    and verifies it (`Contract.VerifyImported`): it chains to the pinned

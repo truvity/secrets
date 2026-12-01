@@ -417,3 +417,35 @@ func TestAnAuthoredPendingDomainAddsNothingToTheDoor(t *testing.T) {
 		assert.Equal(t, grantOf(t, modelNamespace(t, wasModel, name)), grantOf(t, modelNamespace(t, m, name)), "%s's door", name)
 	}
 }
+
+// A party namespace whose only domain is pending under the server owner's
+// own root has nothing for its party to do: no door there (no mount, no
+// role, no policy), rather than a policy that grants nothing and fails the
+// model for every party. The live party's door is what it was. Once the
+// domain is signed, its namespace gets today's door.
+func TestAPartyWaitingOnTheServerOwnerHasNoDoorYet(t *testing.T) {
+	was, err := estate.Build(withVendorNamespace(t, true))
+	require.NoError(t, err)
+
+	wasModel, err := was.Model()
+	require.NoError(t, err)
+
+	in := withVendorNamespace(t, true)
+	example.WithAuthoredPendingVendor(t, &in)
+
+	desired, err := estate.Build(in)
+	require.NoError(t, err)
+	require.Len(t, desired.PKI.Pending, 1)
+	assert.Equal(t, example.AuthoredPendingDomain, desired.PKI.Pending[0].Namespace)
+
+	m, err := desired.Model()
+	require.NoError(t, err)
+
+	waiting := modelNamespace(t, m, example.AuthoredPendingDomain)
+	assert.Empty(t, waiting.Auth, "the waiting party's door mount")
+	assert.Empty(t, waiting.Policies, "the waiting party's door policy")
+
+	for _, name := range []string{"vendor-a", "vendor-a/alpha"} {
+		assert.Equal(t, grantOf(t, modelNamespace(t, wasModel, name)), grantOf(t, modelNamespace(t, m, name)), "%s's door", name)
+	}
+}

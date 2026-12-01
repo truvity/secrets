@@ -142,3 +142,56 @@ func fullGrant(prefix, mount string, intermediate bool) map[string][]string {
 
 	return grant
 }
+
+// Beside a party waiting on the server owner (its only domain pending under
+// the server owner's own root), the doors are one setting: the waiting
+// party gets no door at all, and the external-root party's door is the
+// import alone while pending, today's door once imported.
+func TestAPartyWaitingOnTheServerOwnerLeavesTheOtherDoorsAlone(t *testing.T) {
+	p := newParty(t)
+
+	for name, certificate := range map[string]string{"pending": "", "imported": p.certificate} {
+		t.Run(name, func(t *testing.T) {
+			in := withDoors(t, p)
+			example.WithAuthoredPendingVendor(t, &in)
+
+			imports, err := ReadImports(t.Context(), &fakeServer{certificate: certificate, key: p.mountKey(t)}, &in,
+				map[string]string{example.VendorDomain: p.request})
+			if err != nil {
+				t.Fatalf("ReadImports: %v", err)
+			}
+
+			desired := build(t, in, imports)
+
+			want := map[string][]string{
+				"pki-vendor-a/key/example-vendor-a-2026-09": {"read"},
+				"pki-vendor-a/intermediate/set-signed":      {"update"},
+				"pki-vendor-a/issuer/+":                     {"read", "update"},
+			}
+			if certificate != "" {
+				want = fullGrant("", "pki-vendor-a", true)
+				for path, caps := range fullGrant("alpha/", "pki-vendor-a", false) {
+					want[path] = caps
+				}
+			}
+
+			if got := doorGrant(t, desired, "vendor-a"); !reflect.DeepEqual(got, want) {
+				t.Errorf("vendor-a's door grants\n%v\nwant\n%v", got, want)
+			}
+
+			m, err := desired.Model()
+			if err != nil {
+				t.Fatalf("Model: %v", err)
+			}
+
+			at := slices.IndexFunc(m.Vendors, func(n model.Namespace) bool { return n.Name == example.AuthoredPendingDomain })
+			if at < 0 {
+				t.Fatalf("no party namespace %s", example.AuthoredPendingDomain)
+			}
+
+			if waiting := m.Vendors[at]; len(waiting.Auth) != 0 || len(waiting.Policies) != 0 {
+				t.Errorf("the waiting party has a door: auth %+v, policies %+v", waiting.Auth, waiting.Policies)
+			}
+		})
+	}
+}
