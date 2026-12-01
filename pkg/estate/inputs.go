@@ -366,6 +366,14 @@ type (
 		// cluster needs its zone (an entry in Cluster.Zones is kept for when
 		// it is signed). The private and origin domains are never pending.
 		PendingDomains []string `yaml:"pendingDomains,omitempty"`
+		// ImportedDomains names the DNS trust domains under an external root
+		// (pki.DNSTrustDomain.ExternalRoot) whose intermediate, imported by
+		// the party that holds the root, this run read back from the server
+		// and verified before building the state (stack.ReadImports). Such
+		// a domain renders in full, its intermediate an imported issuer; one
+		// under an external root that is not named here renders as a pending
+		// domain does. It is never authored: it is what the server holds.
+		ImportedDomains []string `yaml:"importedDomains,omitempty"`
 		// ClusterIssuers names the cert-manager issuer of each trust domain:
 		// the login role, and with PolicyPrefix and AudiencePrefix its
 		// policy and audience.

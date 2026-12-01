@@ -1,0 +1,15 @@
+domains: []
+issuing: []
+party: []
+pending:
+  - domain: vendor-a
+    namespace: vendor-a
+    mount: pki-vendor-a
+    mountdescription: vendor-a.example Intermediate CA; signs environment issuing CAs only
+    leasettl: 87600h
+    keyname: example-vendor-a-2026-09
+    commonname: vendor-a.example Intermediate CA
+    organization: Example Org
+    keycurve: P-384
+vendor-a/dev: []
+vendor-a/prod: []

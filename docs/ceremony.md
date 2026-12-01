@@ -277,6 +277,52 @@ hands over `ChainPEM`: a swapped, edited or stale artifact then fails the
 preview, not the apply. After installing, the certificate OpenBAO reports
 for the issuer must be the artifact's, byte for byte.
 
+### `import-intermediate`: a party imports its own intermediate
+
+When another server declares a domain under YOUR root (its contract's
+`externalRoot`, [ADR 0010](decisions/0010-successor-and-imported-intermediates.md);
+[pki.md](pki.md#a-domain-under-an-external-root-imported-by-the-party)),
+that server's run makes the key and exports the request; you sign it with
+`sign-intermediate --contract` in your own repository, then import the
+certificate yourself, with your own login to your own namespace:
+
+```sh
+export BAO_ADDR=https://openbao.example.private BAO_TOKEN=...   # your namespace's login
+openbaoctl pki import-intermediate \
+  --contract private-pki.yaml --trust-domain vendor-b \
+  --certificate pki-roots/vendor-b-root-2026-12-intermediate-vendor-b.yaml \
+  [--server-namespace vendor-b] [--verify-only]
+```
+
+It loads your contract, and holds the certificate (the committed artifact
+or a PEM) to the declared domain's profile, against your committed root:
+it chains to that root and to nothing else, ECDSA P-384 with SHA-384, the
+declared subject and path length, key usage exactly certificate and CRL
+signing, critical name constraints equal to the declared ones with every IP
+range excluded, no alternative name, a validity inside the root's and no
+longer than `lifetimes.domainIntermediate`, valid now. Then it reads the
+mount's key of the intermediate's name and refuses a certificate for
+another key **before it writes anything**. It writes
+`<mount>/intermediate/set-signed` with the certificate and your root, names
+the imported issuer with the usage every imported issuer has, and checks
+the issuer holds the mount's key -- and nothing else: no default issuer, no
+configuration, no issuing CA; the server owner's next run verifies it and
+derives the rest. Run again with the same certificate, it writes nothing; a
+different certificate under an existing issuer of that name is refused.
+
+The token is the OpenBAO CLI's (`BAO_TOKEN`, then `VAULT_TOKEN`), never a
+flag; a token of the root namespace is refused. `--address` defaults to
+`BAO_ADDR` (then `VAULT_ADDR`), `--ca-cert` to `BAO_CACERT`, and
+`--server-namespace` to the domain's `namespace`. `--verify-only` reads and
+prints, and writes nothing; without an address it checks the certificate
+offline only. The library holds the same steps as `ceremony.PrepareImport`
+(the checks, offline) and `apply.ImportIntermediate` (the reads and the two
+writes), so a party that wraps its ceremony in its own command runs the
+same code.
+
+It prints the certificate's SHA-256, its public key's (SPKI) SHA-256 and the
+root's: compare them with the server owner through a channel of your own.
+
 ## 4. The break-glass server certificate
 
 For the two moments OpenBAO cannot issue its own serving certificate: it

@@ -266,6 +266,17 @@ type (
 		// the contract's one active generation ([Contract.Validate] fills it
 		// in, in place); with several active generations it is required.
 		RootGeneration string `yaml:"rootGeneration"`
+		// ExternalRoot, instead of RootGeneration, names a
+		// [Migration.TrustedExternal] root this domain's intermediate is
+		// signed under (ADR 0010): the party that holds that root signs the
+		// request this server's mount exports, in its own repository, and
+		// imports the certificate through its own login to Namespace, which
+		// is then required. Nothing of it is committed here. The domain is
+		// pending until a run reads the imported issuer back and verifies it
+		// against the pinned root and the declared profile
+		// ([Contract.VerifyImported]); it then derives in full, its
+		// intermediate an imported issuer ([DeriveOptions.ImportedDomains]).
+		ExternalRoot string `yaml:"externalRoot,omitempty"`
 		// Namespace is the server namespace the domain lives in: its
 		// intermediate in `<namespace>/` itself, and each environment's
 		// issuing CA, roles and cert-manager login in `<namespace>/<env>`.
@@ -587,7 +598,11 @@ type (
 		// another repository (each party that holds its own root). Each is
 		// distributed with the authored ones ([Contract.TrustAnchors],
 		// [Contract.TrustBundlePEM]), after them, in the order given. It
-		// signs nothing here and nothing here is declared under it.
+		// signs nothing here, and nothing here is declared under it unless
+		// a DNS trust domain names it in [DNSTrustDomain.ExternalRoot]:
+		// that domain's intermediate is signed under it by the party that
+		// holds it, and imported by that party (ADR 0010, narrowing ADR
+		// 0009).
 		TrustedExternal []TrustedExternal `yaml:"trustedExternal,omitempty"`
 	}
 
@@ -831,12 +846,16 @@ func (c *Contract) ActiveGenerations() []*RootGeneration {
 }
 
 // TrustDomainRoot returns the root generation the named trust domain (DNS
-// or URI) is declared under. It refuses an unknown domain and a domain whose
-// generation is not authored.
+// or URI) is declared under. It refuses an unknown domain, a domain whose
+// generation is not authored, and a domain under an external root
+// ([DNSTrustDomain.ExternalRoot]), which has no generation here.
 func (c *Contract) TrustDomainRoot(name string) (*RootGeneration, error) {
 	var id string
 
 	switch {
+	case c.DNSTrustDomain(name).HasExternalRoot():
+		return nil, fmt.Errorf("pki: trust domain %s is declared under the external root %s, not an authored generation",
+			name, c.DNSTrustDomain(name).ExternalRoot)
 	case c.DNSTrustDomain(name) != nil:
 		id = c.DNSTrustDomain(name).RootGeneration
 	case c.URITrustDomain(name) != nil:
@@ -909,6 +928,23 @@ func (c *Contract) DNSTrustDomain(name string) *DNSTrustDomain {
 	for i := range c.TrustDomains.DNS {
 		if c.TrustDomains.DNS[i].Name == name {
 			return &c.TrustDomains.DNS[i]
+		}
+	}
+
+	return nil
+}
+
+// HasExternalRoot reports whether the domain is declared under an external
+// root ([DNSTrustDomain.ExternalRoot]): its intermediate is imported by the
+// party that holds that root, never committed here. A nil domain has none.
+func (d *DNSTrustDomain) HasExternalRoot() bool { return d != nil && d.ExternalRoot != "" }
+
+// TrustedExternalRoot returns the trusted external root with this name, or
+// nil.
+func (c *Contract) TrustedExternalRoot(name string) *TrustedExternal {
+	for i := range c.Migration.TrustedExternal {
+		if c.Migration.TrustedExternal[i].Name == name {
+			return &c.Migration.TrustedExternal[i]
 		}
 	}
 

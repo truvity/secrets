@@ -180,7 +180,7 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 		environments = append(environments, environment)
 	}
 
-	derivation, err := contract.DeriveWith(environments, pki.DeriveOptions{PendingDomains: in.PendingDomains})
+	derivation, err := contract.DeriveWith(environments, pki.DeriveOptions{PendingDomains: in.PendingDomains, ImportedDomains: in.ImportedDomains})
 	if err != nil {
 		return nil, fmt.Errorf("estate: %w", err)
 	}
@@ -361,6 +361,11 @@ func checkPendingDomains(in *PKI) error {
 			continue
 		}
 
+		if domain.HasExternalRoot() {
+			return fmt.Errorf("estate: trust domain %s is under the external root %s: "+
+				"it is pending until its import verifies (PKI.ImportedDomains), never listed in PKI.PendingDomains", name, domain.ExternalRoot)
+		}
+
 		spec, err := in.Contract.DNSIntermediateSpec(name, domain.RootGeneration)
 		if err != nil {
 			return fmt.Errorf("estate: pending domain %s: %w", name, err)
@@ -462,7 +467,7 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 			continue
 		}
 
-		if slices.Contains(in.PendingDomains, domain.Name) {
+		if in.pending(domain) {
 			fed[domain.Name] = true
 
 			continue
@@ -491,6 +496,16 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 	}
 
 	return nil
+}
+
+// pending reports whether a DNS domain renders as pending: listed in
+// PendingDomains, or under an external root and not verified this run.
+func (in *PKI) pending(domain *pki.DNSTrustDomain) bool {
+	if domain.HasExternalRoot() {
+		return !slices.Contains(in.ImportedDomains, domain.Name)
+	}
+
+	return slices.Contains(in.PendingDomains, domain.Name)
 }
 
 // configureIssuingCA records one derived issuing CA in its namespace's view,

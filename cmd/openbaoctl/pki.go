@@ -360,6 +360,7 @@ func pkiCommand() *cli.Command {
 					})
 				},
 			},
+			pkiImportIntermediateCommand(),
 			pkiInstallEmergencyServerCommand(),
 			{
 				Name:  "sign-emergency-server",
