@@ -32,7 +32,7 @@ reasoning for the decisions they cover.
 | [0007](0007-several-active-roots.md) | Several active roots, one per party, with custody outputs per account (`rootGeneration`, `PrivatePKI.Roots`, `Contract.TrustDomainRoot`) |
 | [0008](0008-party-namespaces.md) | A party's trust domains in a namespace of its own, split between the server owner's stack and the party's (`namespace`, `Desired.Vendors`, `SelectVendor`, `Login.Namespace`) |
 | [0009](0009-a-party-signs-its-own-root.md) | A party signs its own root from its own repository (`openbaoctl pki sign-root`, `ceremony.PrepareRoot`/`SignRoot`), and a contract trusts another repository's root by digest (`migration.trustedExternal`) |
-| [0010](0010-successor-and-imported-intermediates.md) | Proposed: a successor domain for rotation (`successorOf`), an intermediate under an external root that the party signs and imports (`externalRoot`, `openbaoctl pki import-intermediate`), and several identity domains per environment |
+| [0010](0010-successor-and-imported-intermediates.md) | Accepted: a successor domain for rotation (`successorOf`), an intermediate under an external root that the party signs and imports (`externalRoot`, `openbaoctl pki import-intermediate`), and several identity domains per environment |
 
 ## Template
 

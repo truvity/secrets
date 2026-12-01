@@ -1,7 +1,9 @@
 # 0010 — Successor intermediates, intermediates a party signs and imports, and several identity domains per environment
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-01
+
+Accepted 2026-12-01 by the owner, with three points confirmed: this record narrows ADR 0009 rather than superseding it; a successor may sit in its predecessor's party namespace (only the mounts must differ); and a run that cannot verify an already-imported intermediate fails rather than falling back to pending.
 
 ## Context
 
