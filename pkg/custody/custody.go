@@ -129,6 +129,13 @@ type (
 		// The zero value renders every document as before it existed, so a
 		// custody already deployed is not changed by this module's upgrade.
 		StrictRoot bool
+		// AlertQueueARN is the SQS queue of an alert receiver every alert
+		// topic is subscribed to, beside the Notify addresses, and turns on
+		// the by-key rule in each custody region: every KMS call on the key,
+		// not only Sign (by_key_alerts.go). Empty keeps the alerting as it
+		// was. The queue policy and the receiver's allow list must name
+		// AlertTopicARNs before the apply.
+		AlertQueueARN string
 		// Tags returns the tags for one group of resources; nil tags
 		// nothing.
 		Tags func(TagScope) map[string]string
@@ -293,6 +300,9 @@ func (a Args) validate() error {
 		return err
 	}
 	if err := a.validateStrictRoot(); err != nil {
+		return err
+	}
+	if err := a.validateAlertQueue(); err != nil {
 		return err
 	}
 	return validateTrustConditions(a.CeremonyTrustConditions)

@@ -158,6 +158,34 @@ ceremony, or its signature is the one nobody hears:
    `PendingConfirmation` until someone follows the AWS mail, in both
    regions; `aws sns list-subscriptions-by-topic` shows which are.
 
+## The by-key rule and the alert receiver
+
+**`AlertQueueARN`** (an SQS queue ARN) adds, in each custody region, a
+second rule beside the Sign rule, `<sign alert name>-by-key`. It matches
+**every** KMS call that names the key, whatever the operation and whether
+it succeeded. A root has no routine traffic, so a `DescribeKey`, a
+`GetPublicKey`, a refused call or a read during an apply is worth a look
+too. It publishes to the same per-region topic, and that topic is
+subscribed to the queue (not raw: the receiver verifies the SNS
+envelope), so the alert reaches the on-call receiver, not only the
+`Notify` addresses. Empty, nothing changes.
+
+Expect the by-key rule to fire on the ceremony's own reads and on a
+Pulumi refresh or apply of the custody stack: each one names the key.
+Announce a ceremony or a custody apply to the on-call first.
+
+The queue's policy must admit every topic, and a receiver that keeps an
+allow list of topics confirms only the topics on it.
+**`Args.AlertTopicARNs()`** returns every topic `Deploy` makes (one per
+generation and custody region), from the same `Args`: derive the policy
+and the allow list from it, list the topics first, then apply the custody
+with the queue set, and check that the subscriptions are `Confirmed`. A
+subscription made before the queue policy admits its topic stays pending.
+
+Turning the by-key rule on for a live custody pages once: the apply's own
+refresh reads the key (`DescribeKey`) after the rule exists. Announce the
+rollout apply of each custody, as any other.
+
 ## Adopting existing custody
 
 `Deploy` registers every resource directly on the caller's context (under
