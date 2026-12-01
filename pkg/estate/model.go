@@ -91,9 +91,13 @@ func (d *Desired) vendorNamespaces() ([]model.Namespace, error) {
 // door admitting the intermediate's environment's groups (production) to
 // the intermediate's mount AND every child's PKI mounts, for the one run
 // that (re)issues the party's issuing CAs: the request in the child, the
-// signature at the intermediate, the import in the child. No door names
-// anything of `sys/`, and an environment's door nothing of another
-// environment or of the intermediate.
+// signature at the intermediate, the import in the child. A domain of
+// `<vendor>` that is pending under an external root (ADR 0010, decision 2)
+// adds to that door the party's import into its mount alone
+// ([importRules]); once the import verifies, the domain is a PKI mount of
+// the namespace like any other. No door names anything of `sys/`, and an
+// environment's door nothing of another environment or of the
+// intermediate.
 func (d *Desired) vendorDoors(out *model.Desired) error {
 	doors := d.in.PKI.VendorDoors
 	if doors == nil {
@@ -125,6 +129,15 @@ func (d *Desired) vendorDoors(out *model.Desired) error {
 		var rules []model.Rule
 		for j := range namespace.PKI {
 			rules = append(rules, doorRules("", namespace.PKI[j].Path, !nested)...)
+		}
+
+		// A pending domain under an external root waits for the party's
+		// own import (ADR 0010, decision 2), through this door.
+		for j := range d.derivation.Pending {
+			pending := &d.derivation.Pending[j]
+			if pending.Namespace == namespace.Name && d.in.PKI.Contract.DNSTrustDomain(pending.Domain).HasExternalRoot() {
+				rules = append(rules, importRules(pending.Mount, pending.KeyName)...)
+			}
 		}
 
 		// The intermediate's door reaches its children's PKI mounts too.
@@ -208,6 +221,24 @@ func doorRules(prefix, mount string, intermediate bool) []model.Rule {
 	}
 
 	return rules
+}
+
+// importRules are what `openbaoctl pki import-intermediate`
+// (apply.ImportIntermediate) does in a pending domain's mount under an
+// external root, and no more: read the key named after the intermediate
+// (before anything is written, to pair it with the certificate); import
+// the certificate and its root through `intermediate/set-signed`; read the
+// issuers that made (their ids are the server's, hence `+`) and name the
+// imported one; read it back. Nothing else of the mount -- no key
+// generation, no configuration, no role, no signature -- and nothing of any
+// other mount: the server owner's run made the mount and the key, and
+// derives the rest once the import verifies (then [doorRules] apply).
+func importRules(mount, key string) []model.Rule {
+	return []model.Rule{
+		{Path: mount + "/key/" + key, Capabilities: []string{model.CapRead}},
+		{Path: mount + "/intermediate/set-signed", Capabilities: []string{model.CapUpdate}},
+		{Path: mount + "/issuer/+", Capabilities: []string{model.CapRead, model.CapUpdate}},
+	}
 }
 
 // IdentityBootstrapCSRName is the Pulumi name of the certificate signing

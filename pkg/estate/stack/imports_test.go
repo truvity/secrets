@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/truvity/secrets/pkg/apply"
 	"github.com/truvity/secrets/pkg/ceremony"
 	"github.com/truvity/secrets/pkg/estate"
 	"github.com/truvity/secrets/pkg/estate/internal/example"
@@ -323,5 +325,31 @@ func TestAnExternalRootDomainIsNeverListedPending(t *testing.T) {
 
 	if _, err := estate.Build(in); err == nil || !strings.Contains(err.Error(), "never listed in PKI.PendingDomains") {
 		t.Errorf("Build() = %v, want the listing refused", err)
+	}
+}
+
+// The first run reads before it creates the party namespace and the mount:
+// OpenBAO answers 404 (apply.ErrNotFound). Nothing is imported there, so the
+// domain is pending -- unless its issuing CAs exist, when the guard stops
+// the run as for any other domain that no longer verifies.
+func TestANamespaceNotCreatedYetIsPending(t *testing.T) {
+	p := newParty(t)
+	in := externalInputs(t, p)
+	missing := fmt.Errorf("GET pki-vendor-a/key/x in namespace %q: %w", "vendor-a", apply.ErrNotFound)
+
+	imports, err := ReadImports(t.Context(), &fakeServer{err: missing}, &in, nil)
+	if err != nil {
+		t.Fatalf("ReadImports: %v", err)
+	}
+
+	if len(imports.Verified) != 0 || !strings.Contains(imports.Pending[example.VendorDomain], "no intermediate is imported yet") {
+		t.Errorf("a namespace not created yet: %+v, want pending", imports)
+	}
+
+	issuing := map[string]bool{"vendor-a/alpha/pki-vendor-a/example-vendor-a-2026-09-alpha": true}
+
+	_, err = ReadImports(t.Context(), &fakeServer{err: missing, issuing: issuing}, &in, nil)
+	if err == nil || !strings.Contains(err.Error(), "verified before and its issuing CAs exist") {
+		t.Errorf("ReadImports() = %v, want the guard to stop the run", err)
 	}
 }

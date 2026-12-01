@@ -5,6 +5,13 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Fixed
+
+- **`pkg/estate`: a party's door on a namespace whose domain is pending under an external root.** A party namespace holding only such a domain (ADR 0010, decision 2) got a `PKI.VendorDoors` policy with no rule, and `Desired.Model` refused it (`policy "pki-admin" grants nothing`), although the party must log in through that door to run `openbaoctl pki import-intermediate`. The door now grants, on that domain's mount alone and only while it is pending, what the import does: `read` of `<mount>/key/<intermediate name>`, `update` of `<mount>/intermediate/set-signed`, and `read` and `update` of `<mount>/issuer/+`. Nothing on another mount or namespace, nothing on the issuing mount; once the import verifies, the door's grant is every party door's. A pending domain the server owner's own root signs adds nothing to the door, as before.
+- **`pkg/estate/stack`: `ReadImports` on the first run.** It reads before the apply creates the party namespace and the mount; OpenBAO answers 404 for both (2.6.2 and 2.7.0). A reader that reports that as `apply.ErrNotFound` (from `ReadIntermediate` or `IssuerExists`) now gets a pending domain instead of a failed run, under the same guard: with any issuing CA of the domain on the server, the run still stops. `apply.Server` already answered such reads as "nothing imported"; the conformance tests now prove it against a real server.
+
 ## v0.57.0
 
 ### Added
