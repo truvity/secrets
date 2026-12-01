@@ -101,6 +101,11 @@ const (
 	// generation sorts next to its root.
 	intermediateArtifactInfix = "-intermediate-"
 
+	// generationPlaceholder and environmentPlaceholder are what an
+	// environment CA's ArtifactPattern and IssuerNamePattern substitute.
+	generationPlaceholder  = "{generation}"
+	environmentPlaceholder = "{environment}"
+
 	custodyProviderAWSKMS = "aws-kms"
 )
 
@@ -483,7 +488,10 @@ type (
 		ArtifactPattern string `yaml:"artifactPattern,omitempty"`
 		// IssuerNamePattern overrides the OpenBAO issuer (and key) name of
 		// each environment's root-signed CA. It must contain
-		// "{environment}". Empty means "<domain name>-<environment>"
+		// "{environment}"; "{generation}" is optional and stands for the
+		// domain's root generation, so two generations of an adopted CA
+		// keep distinct, recognisable names. Empty means
+		// "<domain name>-<environment>"
 		// ([URITrustDomain.EnvironmentCAIssuerName]).
 		//
 		// An estate adopting deployed CAs sets this to whatever name they
@@ -771,22 +779,25 @@ func (d *URITrustDomain) EnvironmentCAArtifactName(generationID, environment str
 		return IntermediateArtifactName(generationID, d.Name, environment)
 	}
 
-	name := d.EnvironmentCA.ArtifactPattern
-	name = strings.ReplaceAll(name, "{generation}", generationID)
-	name = strings.ReplaceAll(name, "{environment}", environment)
+	return expandEnvironmentCAPattern(d.EnvironmentCA.ArtifactPattern, generationID, environment)
+}
 
-	return name
+// expandEnvironmentCAPattern substitutes an environment CA pattern's
+// placeholders: "{generation}" and "{environment}".
+func expandEnvironmentCAPattern(pattern, generationID, environment string) string {
+	return strings.NewReplacer(generationPlaceholder, generationID, environmentPlaceholder, environment).Replace(pattern)
 }
 
 // EnvironmentCAIssuerName is the deterministic OpenBAO issuer (and key)
 // name of one environment's own root-signed CA under this domain:
-// [EnvironmentCA.IssuerNamePattern] with its placeholder substituted, or
+// [EnvironmentCA.IssuerNamePattern] with its placeholders substituted
+// ("{generation}" is the domain's root generation), or
 // this domain's own name and the environment. A caller building the desired
 // state a signed artifact installs into (an `External` [model.PKIIssuer])
 // and the ceremony that signed it never disagree on what this CA is called.
 func (d *URITrustDomain) EnvironmentCAIssuerName(environment string) string {
 	if d.EnvironmentCA != nil && d.EnvironmentCA.IssuerNamePattern != "" {
-		return strings.ReplaceAll(d.EnvironmentCA.IssuerNamePattern, "{environment}", environment)
+		return expandEnvironmentCAPattern(d.EnvironmentCA.IssuerNamePattern, d.RootGeneration, environment)
 	}
 
 	return d.Name + "-" + environment

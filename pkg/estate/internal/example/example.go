@@ -250,3 +250,64 @@ func WithVendorNamespace(t testing.TB, in *estate.Inputs, doors bool) {
 		}
 	}
 }
+
+// NextIdentity and NextIdentityRoot are the second identity domain
+// [WithNextIdentity] adds, and the root generation it is declared under.
+const (
+	NextIdentity     = "identity-next"
+	NextIdentityRoot = "example-root-2027-03"
+)
+
+// WithNextIdentity adds to in a second workload-identity domain (ADR 0010,
+// decision 3) under a root generation of its own, reaching alpha and beta
+// with its zone from each cluster's Zones (estate.ZoneSourceZones): its own
+// issuing mount, cluster issuer and request output, and an issuer name that
+// carries its generation. alpha's CA is signed, beta's is not.
+func WithNextIdentity(t testing.TB, in *estate.Inputs) {
+	t.Helper()
+
+	contract := in.PKI.Contract
+
+	generation := contract.Generations[0]
+	generation.ID = NextIdentityRoot
+	generation.Certificate.Subject = pki.Subject{CommonName: "Example Private Root 2027-03", Organization: "Example Next"}
+	generation.State = pki.GenerationActive
+
+	contract.Generations = append(contract.Generations, generation)
+	contract.Migration.TrustedGenerations = append(contract.Migration.TrustedGenerations, NextIdentityRoot)
+
+	next := *contract.URITrustDomain(in.PKI.Identity)
+	next.Name = NextIdentity
+	next.RootGeneration = NextIdentityRoot
+	next.Placement.IssuingMount = "pki-identity-next"
+	next.Environments = []string{"alpha", "beta"}
+
+	ca := *next.EnvironmentCA
+	ca.IssuerNamePattern = "example-identity-{generation}-{environment}"
+	ca.ArtifactPattern = "{generation}-identity-{environment}.yaml"
+	next.EnvironmentCA = &ca
+
+	contract.TrustDomains.URI = append(contract.TrustDomains.URI, next)
+
+	if err := contract.Validate(); err != nil {
+		t.Fatalf("the contract with a second identity domain does not validate: %v", err)
+	}
+
+	in.PKI.Identities = append(in.PKI.Identities, estate.IdentityDomain{
+		Name: NextIdentity, Zone: estate.ZoneSourceZones, Signed: map[string]bool{"alpha": true},
+	})
+	in.PKI.ClusterIssuers[NextIdentity] = "identity-next-ca"
+
+	for i := range in.Clusters {
+		cluster := &in.Clusters[i]
+		if cluster.Name != "alpha" && cluster.Name != "beta" {
+			continue
+		}
+
+		if cluster.Zones == nil {
+			cluster.Zones = map[string]string{}
+		}
+
+		cluster.Zones[NextIdentity] = cluster.Name + ".shared.example.private"
+	}
+}

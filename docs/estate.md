@@ -79,6 +79,44 @@ domain whose artifact is committed is refused. Every issuing CA gets a cert-mana
 after `PKI.ClusterIssuers[domain]`. An environment whose identity CA is not
 `PKI.Signed` yet renders nothing of the identity domain.
 
+### Several identity domains
+
+`PKI.Identity` and `PKI.Signed` are the first identity domain; its `{zone}`
+is the cluster's private zone. `PKI.Identities` adds further
+workload-identity domains after it, each an `IdentityDomain` with its own
+`Signed` map and a zone source: `private` (the cluster's `PrivateZone`) or
+`zones` (the cluster's `Zones` entry under the domain's name, needed on every
+cluster the domain lists, as a further DNS domain's is).
+`PKI.IdentityDomains()` is the whole list in order. A second domain lets a
+platform run a second identity CA in each environment -- under a newer root,
+for the same SPIFFE trust domain or a new one -- trust both, and cut over
+cluster by cluster ([ADR 0010](decisions/0010-successor-and-imported-intermediates.md)):
+
+```go
+in.PKI.Identities = []estate.IdentityDomain{{
+    Name:   "identity-next",           // a URI trust domain of the contract
+    Zone:   estate.ZoneSourceZones,    // or estate.ZoneSourcePrivate
+    Signed: map[string]bool{"dev": true},
+}}
+in.PKI.ClusterIssuers["identity-next"] = "identity-next-ca"
+cluster.Zones["identity-next"] = "dev.next.example.private"
+```
+
+Each domain issues beside the others, under its own issuer name and
+cluster issuer, and one may be pending in an environment where another is
+live. Build refuses a further domain that names no URI domain of the
+contract or no valid zone source, a domain named twice, two identity
+domains on one issuing mount (each environment CA is bootstrapped as a
+mount of its own), an identity domain in a party's namespace, a missing
+zone, and a `Zones` entry that neither a DNS domain nor a `zones`-sourced
+identity domain reaching the cluster reads. Only the first domain keeps
+the legacy names below (`IdentityBootstrapCSRName`, `LegacyRoleIssuers`,
+`BootstrapSuffix`); a further domain's resources are named after its
+issuers. `PKI.IdentityDomainSigned`, `IdentityDomainIssuer` and
+`IdentityDomainEnvironmentCA` are the per-domain forms of the identity
+views, and `Desired.IdentityZone(domain, environment)` is a domain's value
+for `{zone}`.
+
 Each trust domain's intermediate is a mount in root, and each environment's
 issuing CAs are mounts in its namespace, all where the contract places them;
 each mount's default issuer is the contract's.
@@ -111,7 +149,8 @@ what consumers read:
 | `namespaces` | the environment namespaces; its presence marks the configuration deployed |
 | `sshUserCaPublicKeys`, `sshHostCaPublicKeys` | each environment's SSH user and host CA keys, by environment |
 | `opts.DomainCSROutputs[domain]` | each trust domain's intermediate request, for the root ceremony |
-| `opts.EnvironmentCSROutput` | every identity environment CA's request, by environment, whichever phase it is in |
+| `opts.EnvironmentCSROutput` | every identity environment CA's request of the first identity domain, by environment, whichever phase it is in |
+| `opts.EnvironmentCSROutputs[domain]` | the same, for each further identity domain (`PKI.Identities`); the first may be named here instead |
 
 With `opts.Select` (`apply.Options.Select`, [ADR 0005](decisions/0005-one-model-several-stacks.md)) the stack applies part of the estate: the outputs of what it does not register are left out (a CA's request, an SSH CA's key), and an unsigned identity environment CA is bootstrapped only by the stack that selects its mount.
 
@@ -127,7 +166,15 @@ re-proves it against the contract before the server is touched
 (`Desired.SignedChain` is the same lookup, for a caller applying a trimmed
 model itself). An identity environment CA that is not `PKI.Signed` yet is
 bootstrapped beside the apply: its mount and the request of the key the
-server generates, under the name the apply adopts once it is signed.
+server generates, under the name the apply adopts once it is signed. Each
+identity domain is bootstrapped and exported apart; `Text.IdentityBootstrap`
+may name the domain with `{domain}`. The stack refuses a further identity
+domain with no request output, and two domains (identity or trust domains)
+under one output. With more than one identity domain, `opts.Chains` must
+also implement `estate.IdentityChains`
+(`IdentityEnvironmentCA(trustDomain, environment, zone, generationID)`),
+through which every identity environment CA is then loaded; a loader
+without it still loads the first domain's.
 
 `opts.BeforeApply` runs before the login on an apply only (a snapshot
 belongs there, `apply.SnapshotJob`). `stack.OIDCClientSecret` reads the web

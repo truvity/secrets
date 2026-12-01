@@ -93,16 +93,23 @@ func (in *PKI) SharedLoginIssuer(name, domain, role string) (IssuerView, error) 
 // second phase. Nothing downstream of that CA (the issuer, its roles, a trust
 // bundle) renders before both hold.
 func (in *PKI) IdentityEnvironmentSigned(environment string) (bool, error) {
-	identity := in.Contract.URITrustDomain(in.Identity)
+	return in.IdentityDomainSigned(in.Identity, environment)
+}
+
+// IdentityDomainSigned is [PKI.IdentityEnvironmentSigned] for the named
+// identity domain: environment takes part in it AND its own root-signed CA
+// under it is committed.
+func (in *PKI) IdentityDomainSigned(trustDomain, environment string) (bool, error) {
+	identity := in.Contract.URITrustDomain(trustDomain)
 	if identity == nil {
-		return false, fmt.Errorf("estate: no uri trust domain named %q", in.Identity)
+		return false, fmt.Errorf("estate: no uri trust domain named %q", trustDomain)
 	}
 
 	if !slices.Contains(identity.Environments, environment) {
 		return false, nil
 	}
 
-	signed, err := in.Contract.EnvironmentCASigned(in.Identity, environment)
+	signed, err := in.Contract.EnvironmentCASigned(trustDomain, environment)
 	if err != nil {
 		return false, fmt.Errorf("identity environment CA signed check: %w", err)
 	}
@@ -113,12 +120,19 @@ func (in *PKI) IdentityEnvironmentSigned(environment string) (bool, error) {
 // IdentityIssuer is the identity ClusterIssuer of one environment, signing
 // through role, or nil where [PKI.IdentityEnvironmentSigned] is false.
 func (in *PKI) IdentityIssuer(environment, role string) (*IssuerView, error) {
-	signed, err := in.IdentityEnvironmentSigned(environment)
+	return in.IdentityDomainIssuer(in.Identity, environment, role)
+}
+
+// IdentityDomainIssuer is [PKI.IdentityIssuer] for the named identity
+// domain: its own ClusterIssuer (PKI.ClusterIssuers), or nil where
+// [PKI.IdentityDomainSigned] is false.
+func (in *PKI) IdentityDomainIssuer(trustDomain, environment, role string) (*IssuerView, error) {
+	signed, err := in.IdentityDomainSigned(trustDomain, environment)
 	if err != nil || !signed {
 		return nil, err
 	}
 
-	view, err := in.Issuer(in.Identity, role)
+	view, err := in.Issuer(trustDomain, role)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +145,20 @@ func (in *PKI) IdentityIssuer(environment, role string) (*IssuerView, error) {
 // nil where [PKI.IdentityEnvironmentSigned] is false. zone is the caller's:
 // the subject and URI constraint derive per environment.
 func (in *PKI) IdentityEnvironmentCA(environment, zone string) (*EnvironmentCA, error) {
-	signed, err := in.IdentityEnvironmentSigned(environment)
+	return in.IdentityDomainEnvironmentCA(in.Identity, environment, zone)
+}
+
+// IdentityDomainEnvironmentCA is [PKI.IdentityEnvironmentCA] for the named
+// identity domain, with the root generation that domain is declared under.
+func (in *PKI) IdentityDomainEnvironmentCA(trustDomain, environment, zone string) (*EnvironmentCA, error) {
+	signed, err := in.IdentityDomainSigned(trustDomain, environment)
 	if err != nil || !signed {
 		return nil, err
 	}
 
-	identity := in.Contract.URITrustDomain(in.Identity)
+	identity := in.Contract.URITrustDomain(trustDomain)
 
-	spec, err := in.Contract.EnvironmentCASpec(in.Identity, environment, zone, identity.RootGeneration)
+	spec, err := in.Contract.EnvironmentCASpec(trustDomain, environment, zone, identity.RootGeneration)
 	if err != nil {
 		return nil, fmt.Errorf("identity environment CA: %w", err)
 	}

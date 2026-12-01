@@ -104,10 +104,22 @@ func (c *Contract) Validate() error {
 			}
 
 			owner := "trustDomains.uri[" + domain.Name + "].environmentCA issuer for " + environment
-			if err := claimName(usedNames, domain.EnvironmentCAIssuerName(environment), owner); err != nil {
+			issuer := domain.EnvironmentCAIssuerName(environment)
+
+			// The generation an issuer name carries is the domain's own,
+			// known only now: the name it makes must still be one.
+			if !isDNSName(issuer) {
+				return fmt.Errorf("pki: %s is %q, which is no DNS-safe issuer name", owner, issuer)
+			}
+
+			if err := claimName(usedNames, issuer, owner); err != nil {
 				return err
 			}
 		}
+	}
+
+	if err := c.artifactsApart(); err != nil {
+		return err
 	}
 
 	for i := range c.Generations {
@@ -153,6 +165,69 @@ func (c *Contract) Validate() error {
 	}
 
 	return c.activeRootsTrusted()
+}
+
+// artifactsApart refuses two ceremony artifacts the contract declares at one
+// file name: a root, a domain intermediate, and every root-signed
+// environment CA. The default names never meet; an environment CA's
+// artifactPattern can, when two URI domains author the same pattern without
+// "{generation}", or a pattern spells another artifact's name. One file
+// cannot hold two certificates: the second ceremony would find the first's
+// artifact and sign nothing.
+func (c *Contract) artifactsApart() error {
+	owners := map[string]string{}
+
+	claim := func(name, owner string) error {
+		if existing, taken := owners[name]; taken {
+			return fmt.Errorf("pki: artifact %q is declared by both %s and %s: every ceremony artifact needs a file of its own", name, existing, owner)
+		}
+
+		owners[name] = owner
+
+		return nil
+	}
+
+	for i := range c.Generations {
+		if err := claim(RootArtifactName(c.Generations[i].ID), "rootGenerations["+c.Generations[i].ID+"]"); err != nil {
+			return err
+		}
+	}
+
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.ExternalRoot != "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].domainIntermediate"
+		if err := claim(IntermediateArtifactName(domain.RootGeneration, domain.Name, ""), path); err != nil {
+			return err
+		}
+	}
+
+	for i := range c.TrustDomains.URI {
+		domain := &c.TrustDomains.URI[i]
+		path := "trustDomains.uri[" + domain.Name + "]"
+
+		if domain.hasSharedIntermediate() {
+			if err := claim(IntermediateArtifactName(domain.RootGeneration, domain.Name, ""), path+".domainIntermediate"); err != nil {
+				return err
+			}
+		}
+
+		for _, environment := range domain.Environments {
+			if !domain.IsRootSigned(environment) {
+				continue
+			}
+
+			name := domain.EnvironmentCAArtifactName(domain.RootGeneration, environment)
+			if err := claim(name, path+".environmentCA artifact for "+environment); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func (c *Contract) hasTrustDomains() bool {
@@ -953,7 +1028,7 @@ func (ca EnvironmentCA) validate(path string, global Global, ceiling int, shared
 			)
 		}
 
-		if !isDNSName(strings.ReplaceAll(ca.IssuerNamePattern, "{environment}", "environment")) {
+		if !isDNSName(expandEnvironmentCAPattern(ca.IssuerNamePattern, "generation", "environment")) {
 			return fmt.Errorf("pki: %s.issuerNamePattern %q must be a DNS-safe issuer name", path, ca.IssuerNamePattern)
 		}
 	}
