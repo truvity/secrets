@@ -161,6 +161,10 @@ func deploySignAlerts(ctx *pulumi.Context, args Args, scope signAlertScope, extr
 		return fmt.Errorf("create sign alert alarm %s/%s: %w", scope.generation, scope.region, err)
 	}
 
+	if args.AlertQueueARN != "" {
+		return deployByKeyAlerts(ctx, args, scope, topic.Arn, tags, opts)
+	}
+
 	return nil
 }
 

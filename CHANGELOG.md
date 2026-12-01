@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/custody`: the by-key alert rule and `AlertQueueARN`.** With `Args.AlertQueueARN` set (an SQS queue ARN), each custody region gains a rule, `<sign alert name>-by-key`, that matches every KMS call naming the root key, not only `Sign`, and the region's alert topic is subscribed to the queue (not raw). `Args.AlertTopicARNs()` lists every alert topic `Deploy` makes, so the queue policy and a receiver's topic allow list can be derived from the same declaration. Empty `AlertQueueARN` changes nothing: the goldens are unchanged.
+
 ## v0.56.0
 
 ### Added

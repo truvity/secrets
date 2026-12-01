@@ -1,0 +1,121 @@
+package custody
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/sns"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+)
+
+// By-key alerting (Args.AlertQueueARN), per generation and per custody region.
+//
+// The Sign rule matches the calls that sign, destroy or re-home a root. A
+// root key has no routine traffic at all, so any other call on it (a
+// DescribeKey, a GetPublicKey, a refused Decrypt, a read during an apply) is
+// also something a human should see: the by-key rule matches every KMS call
+// that names the key, whatever the operation and whether it succeeded. It is
+// the vaults' recovery-key alarm applied to the roots.
+//
+// It publishes to the same per-region topic as the Sign rule, and that topic
+// is subscribed to the alert receiver's SQS queue, so the alert reaches the
+// on-call and not only the e-mail addresses. The queue's policy must admit the
+// topic, and the receiver verifies the SNS envelope, so delivery is not raw. A receiver that keeps an allow
+// list of topics must list every topic first, or it never confirms the
+// subscription: AlertTopicARNs returns them, from the same declaration.
+const (
+	// byKeyRuleSuffix names the by-key rule: <sign alert name>-by-key.
+	byKeyRuleSuffix = "-by-key"
+
+	alertQueueProtocol = "sqs"
+)
+
+// AlertTopicARNs are the ARNs of every alert topic Deploy makes for args: one
+// per generation and custody region, in the order of Args.Generations,
+// primary first. A receiver's allow list is derived from them.
+func (a Args) AlertTopicARNs() []string {
+	a = a.withDefaults()
+
+	var out []string
+	for _, generation := range a.Generations {
+		for _, region := range []string{generation.Region, generation.ReplicaRegion} {
+			if region == "" {
+				continue
+			}
+			out = append(out, arn(a.Partition, "sns", region, a.AccountID, a.SignAlertPrefix+generation.ID))
+		}
+	}
+
+	return out
+}
+
+// validateAlertQueue refuses a queue that is not an SQS queue ARN of the
+// partition.
+func (a Args) validateAlertQueue() error {
+	if a.AlertQueueARN != "" && !strings.HasPrefix(a.AlertQueueARN, "arn:"+a.Partition+":sqs:") {
+		return fmt.Errorf("AlertQueueARN %q must be an SQS queue ARN in partition %s", a.AlertQueueARN, a.Partition)
+	}
+
+	return nil
+}
+
+// deployByKeyAlerts makes the by-key rule of one key in one region, its
+// target (the region's alert topic) and the topic's queue subscription.
+func deployByKeyAlerts(
+	ctx *pulumi.Context, args Args, scope signAlertScope,
+	topicARN pulumi.StringOutput, tags pulumi.StringMapInput, opts []pulumi.ResourceOption,
+) error {
+	prefix := scope.generation + "-by-key-alert-" + scope.region
+	name := args.SignAlertPrefix + scope.generation + byKeyRuleSuffix
+
+	pattern := pulumi.All(scope.keyARN, scope.keyID).ApplyT(func(values []any) (string, error) {
+		return byKeyEventPattern(values[0].(string), values[1].(string), scope.alias, arn(args.Partition, "kms", scope.region, args.AccountID, scope.alias))
+	}).(pulumi.StringOutput)
+
+	rule, err := cloudwatch.NewEventRule(ctx, prefix+"-rule", &cloudwatch.EventRuleArgs{
+		Name:         pulumi.String(name),
+		Description:  pulumi.String("Every KMS call on private PKI root " + scope.generation + " in " + scope.region),
+		EventPattern: pattern,
+		Tags:         tags,
+	}, opts...)
+	if err != nil {
+		return fmt.Errorf("create by-key alert rule %s/%s: %w", scope.generation, scope.region, err)
+	}
+
+	if _, err := cloudwatch.NewEventTarget(ctx, prefix+"-target", &cloudwatch.EventTargetArgs{
+		Rule:     rule.Name,
+		Arn:      topicARN,
+		TargetId: pulumi.String(name),
+	}, opts...); err != nil {
+		return fmt.Errorf("create by-key alert target %s/%s: %w", scope.generation, scope.region, err)
+	}
+
+	if _, err := sns.NewTopicSubscription(ctx, prefix+"-subscription", &sns.TopicSubscriptionArgs{
+		Topic:    topicARN,
+		Protocol: pulumi.String(alertQueueProtocol),
+		Endpoint: pulumi.String(args.AlertQueueARN),
+		// The receiver verifies the SNS signature of the envelope.
+		RawMessageDelivery: pulumi.Bool(false),
+	}, opts...); err != nil {
+		return fmt.Errorf("subscribe the alert queue %s/%s: %w", scope.generation, scope.region, err)
+	}
+
+	return nil
+}
+
+// byKeyEventPattern matches every KMS call on one key, by every name a caller
+// can use to reach it (see signEventPattern), whatever the operation.
+func byKeyEventPattern(keyARN, keyID, alias, aliasARN string) (string, error) {
+	return marshalPolicy(map[string]any{
+		"source":      []string{"aws.kms"},
+		"detail-type": []string{"AWS API Call via CloudTrail"},
+		"detail": map[string]any{
+			"eventSource": []string{"kms.amazonaws.com"},
+			"$or": []map[string]any{
+				{"resources": map[string]any{"ARN": []string{keyARN, aliasARN}}},
+				{"requestParameters": map[string]any{"keyId": []string{keyARN, aliasARN, keyID, alias}}},
+			},
+		},
+	})
+}
