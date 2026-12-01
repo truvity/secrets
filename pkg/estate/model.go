@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/truvity/secrets/pkg/model"
+	"github.com/truvity/secrets/pkg/pki"
 )
 
 // The view ([Desired]) becomes the public model here: what pkg/apply
@@ -95,7 +96,9 @@ func (d *Desired) vendorNamespaces() ([]model.Namespace, error) {
 // `<vendor>` that is pending under an external root (ADR 0010, decision 2)
 // adds to that door the party's import into its mount alone
 // ([importRules]); once the import verifies, the domain is a PKI mount of
-// the namespace like any other. No door names anything of `sys/`, and an
+// the namespace like any other. A namespace whose domains all wait on the
+// server owner's own ceremony gets no door until one of them is live
+// ([Desired.waitsOnTheServerOwner]). No door names anything of `sys/`, and an
 // environment's door nothing of another environment or of the
 // intermediate.
 func (d *Desired) vendorDoors(out *model.Desired) error {
@@ -156,6 +159,20 @@ func (d *Desired) vendorDoors(out *model.Desired) error {
 			}
 		}
 
+		// A party namespace whose domains all wait on the server owner's
+		// own ceremony (pending under a root the server owner authors and
+		// signs, never an external root) has nothing for the party to do
+		// yet: no PKI mount, no import, so a door would grant nothing, and
+		// the model refuses an empty policy. Because the doors are one
+		// setting for every party, that refusal would block every other
+		// party's door. Leave this namespace's door out instead; once the
+		// domain is signed and live, its mount is the namespace's and the
+		// door appears with today's grant on the next run. Any other empty
+		// grant is still refused below, never silently dropped.
+		if len(rules) == 0 && d.waitsOnTheServerOwner(namespace.Name) {
+			continue
+		}
+
 		groups := make([]string, 0, len(doors.Groups))
 		for _, group := range doors.Groups {
 			groups = append(groups, doors.expand(group, environment, vendor))
@@ -180,6 +197,37 @@ func (d *Desired) vendorDoors(out *model.Desired) error {
 	}
 
 	return nil
+}
+
+// waitsOnTheServerOwner is whether every trust domain of the party
+// namespace name is pending under a root the server owner authors: at
+// least one domain, each in the derivation's pending list, none under an
+// external root (ADR 0010, decision 2: the party imports into those, so
+// they need the door). Such a namespace holds no PKI mount the party may
+// touch yet.
+func (d *Desired) waitsOnTheServerOwner(name string) bool {
+	contract := d.in.PKI.Contract
+	domains := 0
+
+	for _, domain := range contract.TrustDomainNames() {
+		if vendorOf(contract, domain) != name {
+			continue
+		}
+
+		domains++
+
+		if dns := contract.DNSTrustDomain(domain); dns == nil || dns.HasExternalRoot() {
+			return false
+		}
+
+		if !slices.ContainsFunc(d.derivation.Pending, func(p pki.PendingIntermediate) bool {
+			return p.Domain == domain && p.Namespace == name
+		}) {
+			return false
+		}
+	}
+
+	return domains > 0
 }
 
 // doorRules are what a party's own stack does in one PKI mount, and no

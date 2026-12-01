@@ -251,6 +251,49 @@ func WithVendorNamespace(t testing.TB, in *estate.Inputs, doors bool) {
 	}
 }
 
+// AuthoredPendingDomain is the further party's domain, and its namespace,
+// [WithAuthoredPendingVendor] adds.
+const AuthoredPendingDomain = "vendor-b"
+
+// WithAuthoredPendingVendor adds to in a second party, vendor-b, in a
+// namespace of its own, holding one DNS trust domain shaped like the vendor
+// domain ([WithVendorDomain], which it must follow) and pending under the
+// server owner's own root: the server owner signs and imports its
+// intermediate, the party has nothing to do yet.
+func WithAuthoredPendingVendor(t testing.TB, in *estate.Inputs) {
+	t.Helper()
+
+	contract := in.PKI.Contract
+
+	vendor := contract.DNSTrustDomain(VendorDomain)
+	if vendor == nil {
+		t.Fatal("WithAuthoredPendingVendor needs WithVendorDomain first")
+	}
+
+	next := *vendor
+	next.Name = AuthoredPendingDomain
+	next.Suffix = "vendor-b.example"
+	next.Namespace = AuthoredPendingDomain
+	next.ExternalRoot = ""
+	next.RootGeneration = contract.Generations[0].ID
+	next.Environments = slices.Clone(vendor.Environments)
+	next.DomainIntermediate.Name = "example-vendor-b-2026-12"
+	next.DomainIntermediate.Subject.CommonName = "vendor-b.example Intermediate CA"
+	next.DomainIntermediate.PermittedDNSDomains = []string{"vendor-b.example"}
+	next.Placement.IssuingMount = "pki-vendor-b"
+	next.Roles = slices.Clone(vendor.Roles)
+	next.Roles[0].Name = AuthoredPendingDomain
+
+	contract.TrustDomains.DNS = append(contract.TrustDomains.DNS, next)
+
+	if err := contract.Validate(); err != nil {
+		t.Fatalf("the contract with an authored pending party does not validate: %v", err)
+	}
+
+	in.PKI.ClusterIssuers[AuthoredPendingDomain] = "vendor-b-ca"
+	in.PKI.PendingDomains = append(in.PKI.PendingDomains, AuthoredPendingDomain)
+}
+
 // NextIdentity and NextIdentityRoot are the second identity domain
 // [WithNextIdentity] adds, and the root generation it is declared under.
 const (

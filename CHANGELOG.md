@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Fixed
+
+- **`pkg/estate`: no door yet for a party waiting on the server owner.** With `PKI.VendorDoors`, a party namespace whose domains are all pending under a root the server owner authors (none under an external root) got a door policy with no rule, and `Desired.Model` refused it (`namespace <vendor>: policy "pki-admin" grants nothing`); since the doors are one setting, that blocked every party's door. Such a namespace now gets no door at all (no door mount, role or policy): the server owner signs and imports its intermediates, the party has nothing to do yet. Once one of its domains is signed and live, the door appears with every party door's grant on the next run. A door that would grant nothing for any other reason is still refused; every other door is unchanged.
+
 ## v0.57.1
 
 ### Fixed
