@@ -34,6 +34,13 @@ const (
 	accessDeniedRuleName = "access-denied"
 
 	alertQueueProtocol = "sqs"
+
+	// readOnlyRuleState lets the by-key and access-denied rules see read-only
+	// management events too (DescribeKey, GetKeyPolicy, GetPublicKey). Plain
+	// ENABLED, the default, delivers only write events from CloudTrail. It
+	// needs a trail logging management events with ReadWriteType All or
+	// ReadOnly.
+	readOnlyRuleState = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
 )
 
 // AlertTopicARNs are the ARNs of every alert topic Deploy makes for args: one
@@ -82,6 +89,7 @@ func deployByKeyAlerts(
 		Name:         pulumi.String(name),
 		Description:  pulumi.String("Every KMS call on private PKI root " + scope.generation + " in " + scope.region),
 		EventPattern: pattern,
+		State:        pulumi.String(readOnlyRuleState),
 		Tags:         tags,
 	}, opts...)
 	if err != nil {
@@ -157,6 +165,7 @@ func deployAccessDeniedAlert(ctx *pulumi.Context, args Args, scope accessDeniedS
 		Name:         pulumi.String(name),
 		Description:  pulumi.String("Every KMS call refused with AccessDenied in the custody account, in " + scope.region),
 		EventPattern: pulumi.String(pattern),
+		State:        pulumi.String(readOnlyRuleState),
 		Tags:         tags,
 	}, opts...)
 	if err != nil {

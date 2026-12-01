@@ -170,6 +170,12 @@ subscribed to the queue (not raw: the receiver verifies the SNS
 envelope), so the alert reaches the on-call receiver, not only the
 `Notify` addresses. Empty, nothing changes.
 
+The by-key and access-denied rules have state
+`ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`: plain `ENABLED`, the default,
+receives only write events from CloudTrail, so a read-only probe
+(`DescribeKey`, `GetKeyPolicy`, `GetPublicKey`) would never match. That state
+needs a trail logging management events with ReadWriteType All or ReadOnly.
+
 Expect the by-key rule to fire on the ceremony's own reads and on a
 Pulumi refresh or apply of the custody stack: each one names the key.
 Announce a ceremony or a custody apply to the on-call first.

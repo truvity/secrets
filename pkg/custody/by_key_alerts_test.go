@@ -174,3 +174,16 @@ func TestNoAccessDeniedRuleWithoutAnAlertQueue(t *testing.T) {
 		assert.NotEqual(t, DefaultSignAlertPrefix+accessDeniedRuleName, rule.Inputs["name"].StringValue())
 	}
 }
+
+// The by-key and access-denied rules see read-only management events; the Sign
+// rule keeps the default state (its events are all writes).
+func TestByKeyAndAccessDeniedRulesSeeReadOnlyEvents(t *testing.T) {
+	for _, rule := range deploy(t, byKeyArgs())["aws:cloudwatch/eventRule:EventRule"] {
+		name := rule.Inputs["name"].StringValue()
+		if name == testAlertName {
+			assert.False(t, rule.Inputs["state"].HasValue() && rule.Inputs["state"].StringValue() != "", "the Sign rule keeps the default state")
+			continue
+		}
+		assert.Equal(t, readOnlyRuleState, rule.Inputs["state"].StringValue(), name)
+	}
+}
