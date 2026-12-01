@@ -183,7 +183,9 @@ func TestByKeyAndAccessDeniedRulesSeeReadOnlyEvents(t *testing.T) {
 	for _, rule := range deploy(t, byKeyArgs())["aws:cloudwatch/eventRule:EventRule"] {
 		name := rule.Inputs["name"].StringValue()
 		if name == testAlertName {
-			assert.False(t, rule.Inputs["state"].HasValue() && rule.Inputs["state"].StringValue() != "", "the Sign rule keeps the default state: Sign reaches plain ENABLED rules")
+			state := rule.Inputs["state"]
+			assert.False(t, state.HasValue() && state.StringValue() != "",
+				"the Sign rule keeps the default state: Sign reaches plain ENABLED rules")
 			continue
 		}
 		assert.Equal(t, readOnlyRuleState, rule.Inputs["state"].StringValue(), name)
