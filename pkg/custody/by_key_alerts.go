@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	awspulumi "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
+
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/sns"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -27,6 +29,9 @@ import (
 const (
 	// byKeyRuleSuffix names the by-key rule: <sign alert name>-by-key.
 	byKeyRuleSuffix = "-by-key"
+	// accessDeniedRuleName names the account-level rule:
+	// <SignAlertPrefix>access-denied, one per custody region.
+	accessDeniedRuleName = "access-denied"
 
 	alertQueueProtocol = "sqs"
 )
@@ -116,6 +121,69 @@ func byKeyEventPattern(keyARN, keyID, alias, aliasARN string) (string, error) {
 				{"resources": map[string]any{"ARN": []string{keyARN, aliasARN}}},
 				{"requestParameters": map[string]any{"keyId": []string{keyARN, aliasARN, keyID, alias}}},
 			},
+		},
+	})
+}
+
+// accessDeniedScope is one custody region of the account: the provider and
+// the generation whose alert topic the account-level rule targets.
+type accessDeniedScope struct {
+	generation string
+	region     string
+	provider   *awspulumi.Provider
+}
+
+// deployAccessDeniedAlert makes the account-level rule of one custody region:
+// every KMS call refused with an AccessDenied error code, whichever key.
+//
+// A call the caller's own IAM policy or boundary refuses is recorded before
+// KMS resolves the key: its CloudTrail record has no resources and no
+// requestParameters.keyId, so no by-key rule can see it. The rule targets the
+// region's alert topic of the first generation, which is already subscribed
+// to the alert queue.
+func deployAccessDeniedAlert(ctx *pulumi.Context, args Args, scope accessDeniedScope, extra []pulumi.ResourceOption) error {
+	prefix := "access-denied-alert-" + scope.region
+	name := args.SignAlertPrefix + accessDeniedRuleName
+	topicARN := arn(args.Partition, "sns", scope.region, args.AccountID, args.SignAlertPrefix+scope.generation)
+	tags := args.tags(TagScope{Kind: TagSignAlert, Generation: scope.generation})
+	opts := append([]pulumi.ResourceOption{pulumi.Provider(scope.provider)}, extra...)
+
+	pattern, err := accessDeniedEventPattern()
+	if err != nil {
+		return err
+	}
+
+	rule, err := cloudwatch.NewEventRule(ctx, prefix+"-rule", &cloudwatch.EventRuleArgs{
+		Name:         pulumi.String(name),
+		Description:  pulumi.String("Every KMS call refused with AccessDenied in the custody account, in " + scope.region),
+		EventPattern: pulumi.String(pattern),
+		Tags:         tags,
+	}, opts...)
+	if err != nil {
+		return fmt.Errorf("create access-denied rule %s: %w", scope.region, err)
+	}
+
+	if _, err := cloudwatch.NewEventTarget(ctx, prefix+"-target", &cloudwatch.EventTargetArgs{
+		Rule:     rule.Name,
+		Arn:      pulumi.String(topicARN),
+		TargetId: pulumi.String(name),
+	}, opts...); err != nil {
+		return fmt.Errorf("create access-denied target %s: %w", scope.region, err)
+	}
+
+	return nil
+}
+
+// accessDeniedEventPattern matches every KMS call refused with an AccessDenied
+// error code (AccessDenied, AccessDeniedException), whichever key it named or
+// failed to name.
+func accessDeniedEventPattern() (string, error) {
+	return marshalPolicy(map[string]any{
+		"source":      []string{"aws.kms"},
+		"detail-type": []string{"AWS API Call via CloudTrail"},
+		"detail": map[string]any{
+			"eventSource": []string{"kms.amazonaws.com"},
+			"errorCode":   []map[string]string{{"prefix": "AccessDenied"}},
 		},
 	})
 }

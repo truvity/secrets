@@ -186,6 +186,18 @@ Turning the by-key rule on for a live custody pages once: the apply's own
 refresh reads the key (`DescribeKey`) after the rule exists. Announce the
 rollout apply of each custody, as any other.
 
+### Refused calls: the account-level rule
+
+A call that the caller's own IAM policy or boundary refuses is recorded
+before KMS resolves the key: its CloudTrail record has no `resources` and no
+`requestParameters.keyId`, so the by-key rule cannot see it. With
+`AlertQueueARN` set, each custody region therefore also gets one
+account-level rule, `<SignAlertPrefix>access-denied`: every `aws.kms` event
+whose `errorCode` starts with `AccessDenied`, whichever key. It targets the
+region's alert topic of the first generation, already subscribed to the
+queue. Two custodies in one account (different `SignAlertPrefix`) each make
+their own, so a refused call there alerts once per custody.
+
 ## Adopting existing custody
 
 `Deploy` registers every resource directly on the caller's context (under

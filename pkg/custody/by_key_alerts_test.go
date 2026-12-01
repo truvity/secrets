@@ -45,6 +45,8 @@ func TestDeployWithAnAlertQueueAddsTheByKeyRuleInBothRegions(t *testing.T) {
 			for _, arn := range pattern.Detail.Or[0].Resources.ARN {
 				watched[arn] = true
 			}
+		case DefaultSignAlertPrefix + accessDeniedRuleName:
+			// TestDeployWithAnAlertQueueAddsTheAccessDeniedRulePerRegion
 		default:
 			t.Fatalf("unexpected rule %s", rule.Inputs["name"].StringValue())
 		}
@@ -54,7 +56,7 @@ func TestDeployWithAnAlertQueueAddsTheByKeyRuleInBothRegions(t *testing.T) {
 	assert.Equal(t, map[string]bool{primaryKeyARN: true, primaryAliasARN: true, replicaKeyARN: true, replicaAliasARN: true}, watched)
 
 	targets := resources["aws:cloudwatch/eventTarget:EventTarget"]
-	require.Len(t, targets, 4)
+	require.Len(t, targets, 6)
 	for _, target := range targets {
 		assert.True(t, topicARNs[target.Inputs["arn"].StringValue()])
 	}
@@ -123,5 +125,52 @@ func TestAlertQueueRefusals(t *testing.T) {
 			assert.Contains(t, err.Error(), "AlertQueueARN")
 			assert.Empty(t, mocks.resourcesByType())
 		})
+	}
+}
+
+// A call refused by the caller's own IAM policy names no key in CloudTrail, so
+// one account-level rule per custody region matches every refused KMS call
+// and targets that region's (already subscribed) alert topic.
+func TestDeployWithAnAlertQueueAddsTheAccessDeniedRulePerRegion(t *testing.T) {
+	resources := deploy(t, byKeyArgs())
+
+	regions := map[string]bool{}
+	for _, rule := range resources["aws:cloudwatch/eventRule:EventRule"] {
+		if rule.Inputs["name"].StringValue() != DefaultSignAlertPrefix+accessDeniedRuleName {
+			continue
+		}
+		var pattern struct {
+			Source []string `json:"source"`
+			Detail struct {
+				EventSource []string            `json:"eventSource"`
+				ErrorCode   []map[string]string `json:"errorCode"`
+				Resources   any                 `json:"resources"`
+			} `json:"detail"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(rule.Inputs["eventPattern"].StringValue()), &pattern))
+		assert.Equal(t, []string{"aws.kms"}, pattern.Source)
+		assert.Equal(t, []map[string]string{{"prefix": "AccessDenied"}}, pattern.Detail.ErrorCode)
+		assert.Nil(t, pattern.Detail.Resources)
+		regions[rule.Inputs["description"].StringValue()] = true
+	}
+	assert.Len(t, regions, 2, "one access-denied rule per custody region")
+
+	topics := map[string]bool{}
+	for _, a := range byKeyArgs().AlertTopicARNs() {
+		topics[a] = true
+	}
+	n := 0
+	for _, target := range resources["aws:cloudwatch/eventTarget:EventTarget"] {
+		if target.Inputs["targetId"].StringValue() == DefaultSignAlertPrefix+accessDeniedRuleName {
+			n++
+			assert.True(t, topics[target.Inputs["arn"].StringValue()], "targets a declared alert topic")
+		}
+	}
+	assert.Equal(t, 2, n)
+}
+
+func TestNoAccessDeniedRuleWithoutAnAlertQueue(t *testing.T) {
+	for _, rule := range deploy(t, strictArgs())["aws:cloudwatch/eventRule:EventRule"] {
+		assert.NotEqual(t, DefaultSignAlertPrefix+accessDeniedRuleName, rule.Inputs["name"].StringValue())
 	}
 }

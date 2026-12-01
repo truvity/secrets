@@ -222,6 +222,10 @@ func Deploy(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Cus
 	}
 
 	custody := &Custody{AdminRole: adminRole, CeremonyRole: ceremonyRole}
+	// The first generation's provider and alert topic of each custody region
+	// carry the account-level access-denied rule (by_key_alerts.go).
+	var regional []accessDeniedScope
+	seen := map[string]bool{}
 	for _, generation := range args.Generations {
 		provider, err := args.provider(ctx, generation.ID+"-primary", generation.Region, opts)
 		if err != nil {
@@ -234,12 +238,28 @@ func Deploy(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Cus
 				return nil, err
 			}
 		}
+		for _, r := range []struct {
+			region   string
+			provider *awspulumi.Provider
+		}{{generation.Region, provider}, {generation.ReplicaRegion, replicaProvider}} {
+			if r.region != "" && !seen[r.region] {
+				seen[r.region] = true
+				regional = append(regional, accessDeniedScope{generation: generation.ID, region: r.region, provider: r.provider})
+			}
+		}
 
 		keys, err := deployGeneration(ctx, args, generation, adminRole.Arn, ceremonyRole.Arn, provider, replicaProvider, opts)
 		if err != nil {
 			return nil, err
 		}
 		custody.Generations = append(custody.Generations, *keys)
+	}
+	if args.AlertQueueARN != "" {
+		for _, scope := range regional {
+			if err := deployAccessDeniedAlert(ctx, args, scope, opts); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return custody, nil
 }
