@@ -198,6 +198,10 @@ region's alert topic of the first generation, already subscribed to the
 queue. Two custodies in one account (different `SignAlertPrefix`) each make
 their own, so a refused call there alerts once per custody.
 
+Limit: a call refused at IAM by a principal in **another** account is logged
+only in the caller's account, so these rules cannot see cross-account probing.
+That belongs to the organisation trail and security tooling.
+
 ## Adopting existing custody
 
 `Deploy` registers every resource directly on the caller's context (under
