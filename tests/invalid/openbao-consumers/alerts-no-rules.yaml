@@ -4,6 +4,7 @@ alerts:
   rules:
     certificateNotReady: {enabled: false}
     csiDriverSpiffeUnavailable: {enabled: false}
+    csiDriverSpiffeMountFailing: {enabled: false}
     certificateExpiringSoon: {enabled: false}
     certificateRenewalOverdue: {enabled: false}
     metricsAbsent: {enabled: false}

@@ -964,6 +964,42 @@
                 }
               }
             },
+            "csiDriverSpiffeMountFailing": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The kubelet's calls to the csi-driver-spiffe driver fail on a node, for a driver whose pod can still be Ready.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "for": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h|d|w|y)([0-9]+(ms|s|m|h|d|w|y))*$"
+                },
+                "severity": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "labels": {
+                  "$ref": "#/definitions/stringMap"
+                },
+                "annotations": {
+                  "$ref": "#/definitions/stringMap"
+                },
+                "window": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h|d|w|y)([0-9]+(ms|s|m|h|d|w|y))*$"
+                },
+                "driverName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "clusterLabel": {
+                  "type": "string",
+                  "pattern": "^([a-zA-Z_][a-zA-Z0-9_]*)?$"
+                }
+              }
+            },
             "approverPolicyUnavailable": {
               "type": "object",
               "additionalProperties": false,

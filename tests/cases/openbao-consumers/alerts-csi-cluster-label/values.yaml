@@ -1,0 +1,20 @@
+# One ruler that reads the series of several clusters: the mount-failure
+# rule keeps the series' own cluster label and does not stamp ruleLabels'
+# value of it, while every other rule is stamped as before (metricsAbsent
+# stays on to show it).
+alerts:
+  enabled: true
+  format: vmrule
+  ruleLabels:
+    k8s_cluster_name: shared
+  rules:
+    certificateNotReady:
+      enabled: false
+    csiDriverSpiffeUnavailable:
+      enabled: false
+    certificateExpiringSoon:
+      enabled: false
+    certificateRenewalOverdue:
+      enabled: false
+    csiDriverSpiffeMountFailing:
+      clusterLabel: k8s_cluster_name
