@@ -335,7 +335,9 @@ applies.
 environment's root-signed CA (it must contain `{environment}`; the default is
 `<domain name>-<environment>`), for the same reason `ArtifactPattern` exists:
 an estate that adopted deployed CAs keeps the names they carry, because the
-apply's resources are named after the issuer.
+apply's resources are named after the issuer. `{generation}` is substituted
+too, with the domain's root generation, so two generations of an adopted CA
+keep distinct, recognisable names (`example-identity-{generation}-{environment}`).
 
 `EnvironmentCA.ArtifactPattern` names the per-environment CA's committed
 artifact when the library default (`<generation>-intermediate-<domain
@@ -344,6 +346,56 @@ before adopting this package: `{generation}` and `{environment}` are
 substituted (the pattern must contain `{environment}`, or two
 environments' CAs would collide onto the same file), so an existing,
 already-signed artifact needs no rename to be read by `Contract` methods.
+
+### Several identity domains per environment
+
+URI trust domains may be several per environment, each under its own root
+generation ([ADR 0010](decisions/0010-successor-and-imported-intermediates.md),
+decision 3). That is how a workload-identity CA is replaced without an
+outage: a second domain is added beside the live one (its own name, its own
+`issuingMount`, an issuer name that carries its generation), its environment
+CAs are signed under the new root, both are trusted, consumers cut over
+cluster by cluster, and the old domain is removed in a reviewed change once
+its last leaf has expired.
+
+```yaml
+trustDomains:
+  uri:
+    - name: identity
+      rootGeneration: example-root-2026-01
+      issuingMount: pki-identity
+      environments: [dev, prod]
+      environmentCA:
+        issuerNamePattern: "example-identity-2026-01-{environment}"
+        # ...
+    - name: identity-next
+      rootGeneration: example-root-2027-01
+      issuingMount: pki-identity-next
+      environments: [dev, prod]
+      environmentCA:
+        issuerNamePattern: "example-identity-{generation}-{environment}"
+        # ...
+```
+
+Nothing keeps two URI domains' values apart: both may constrain one
+environment's CA to the same SPIFFE trust domain (the same name under a new
+root) or to different ones (a trust-domain move). Each still constrains its
+own CA to exactly one value. What `Validate` does keep apart is what the
+server and the artifact directory would mix up: every issuer name is
+claimed once across the contract (a trust domain, a domain intermediate, an
+environment CA), so two domains whose patterns give one name are refused,
+and every ceremony artifact needs a file of its own -- a root, a domain
+intermediate, each environment CA -- so two `artifactPattern`s that give
+one file name (for example the same pattern without `{generation}`, or a
+pattern under one root) are refused, naming both owners. An issuer name a
+pattern makes with the domain's generation must still be a DNS-safe name.
+
+`Derive` needs each domain's value in `Environment.Zones` under its own
+name, and takes each domain's pending environments in
+`Environment.PendingCAs`: one domain may be pending in an environment where
+another is live. `pkg/estate` builds the list from `PKI.Identity` and
+`PKI.Identities`, each with a zone source and its own signed state
+([estate.md](estate.md#the-pki)).
 
 ## Two curves
 

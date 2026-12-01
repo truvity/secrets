@@ -14,6 +14,7 @@ import (
 
 	"github.com/truvity/secrets/pkg/apply"
 	"github.com/truvity/secrets/pkg/estate"
+	"github.com/truvity/secrets/pkg/pki"
 )
 
 // The stack's outputs, under the names consumers read.
@@ -44,8 +45,16 @@ type (
 		// signs.
 		DomainCSROutputs map[string]string
 		// EnvironmentCSROutput names the output carrying every identity
-		// environment CA's request, by environment, whichever phase it is in.
+		// environment CA's request of the first identity domain
+		// (estate.PKI.IdentityDomains), by environment, whichever phase it
+		// is in.
 		EnvironmentCSROutput string
+		// EnvironmentCSROutputs names the same output of each identity
+		// domain, by its name: one output per domain, never shared with
+		// another domain's or a trust domain's request output. The first
+		// domain may be named here instead of in EnvironmentCSROutput; each
+		// further one (estate.PKI.Identities) must be.
+		EnvironmentCSROutputs map[string]string
 		// Logger records each signed chain installed; nil is slog.Default.
 		Logger *slog.Logger
 		// Select is apply.Options.Select: this stack applies only part of
@@ -76,26 +85,6 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 
 	in := desired.Inputs()
 	rename := apply.RenameFrom(desired.LegacyResourceNames())
-	identity := in.PKI.Contract.URITrustDomain(in.PKI.Identity)
-
-	// Which unsigned identity CAs this stack bootstraps, decided -- and a
-	// split of one refused -- before anything is registered.
-	bootstraps := map[string]bool{}
-
-	if identity != nil {
-		for _, environment := range identity.Environments {
-			if in.PKI.Signed[environment] {
-				continue
-			}
-
-			owned, err := selectsBootstrap(opts.Select, rename, environment, identity.IssuingMountPath(), identity.EnvironmentCAIssuerName(environment), false)
-			if err != nil {
-				return err
-			}
-
-			bootstraps[environment] = owned == bootstrapBoth
-		}
-	}
 
 	// Two trust domains' requests under one output would hide one of them
 	// from the ceremony.
@@ -109,6 +98,14 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 		}
 
 		outputs[output] = domain
+	}
+
+	// Which unsigned identity CAs this stack bootstraps, decided -- and a
+	// split of one refused -- before anything is registered, with each
+	// identity domain's request output.
+	identities, err := identityRuns(in, opts, rename, outputs)
+	if err != nil {
+		return err
 	}
 
 	// Which pending domain intermediates this stack bootstraps, decided the
@@ -196,9 +193,83 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 		}
 	}
 
-	if identity == nil || len(identity.Environments) == 0 {
-		return nil
+	for i := range identities {
+		if err := bootstrapIdentity(c, desired, &identities[i], result, opts, rename); err != nil {
+			return err
+		}
 	}
+
+	return nil
+}
+
+// identityRun is one identity domain's part of a run: the contract's
+// domain, the output its requests go under, and which of its unsigned
+// environment CAs this stack bootstraps.
+type identityRun struct {
+	identity   estate.IdentityDomain
+	domain     *pki.URITrustDomain
+	output     string
+	bootstraps map[string]bool
+}
+
+// identityRuns decides each identity domain's request output and
+// bootstraps before anything is registered. It refuses a further domain
+// without an output, the first domain's output named twice and differently,
+// and two domains -- identity or trust domains (taken) -- under one output.
+func identityRuns(in *estate.Inputs, opts Options, rename func(string) string, taken map[string]string) ([]identityRun, error) {
+	var runs []identityRun
+
+	for i, identity := range in.PKI.IdentityDomains() {
+		domain := in.PKI.Contract.URITrustDomain(identity.Name)
+		if domain == nil || len(domain.Environments) == 0 {
+			continue
+		}
+
+		output, named := opts.EnvironmentCSROutputs[identity.Name]
+
+		switch {
+		case i == 0 && !named:
+			output = opts.EnvironmentCSROutput
+		case i == 0 && opts.EnvironmentCSROutput != "" && opts.EnvironmentCSROutput != output:
+			return nil, fmt.Errorf("stack: identity domain %s has two request outputs, %q and %q", identity.Name, opts.EnvironmentCSROutput, output)
+		case i > 0 && output == "":
+			return nil, fmt.Errorf("stack: identity domain %s has no request output (Options.EnvironmentCSROutputs)", identity.Name)
+		}
+
+		if other, clash := taken[output]; clash && output != "" {
+			return nil, fmt.Errorf("stack: identity domain %s shares the request output %q with %s", identity.Name, output, other)
+		}
+
+		taken[output] = identity.Name
+
+		run := identityRun{identity: identity, domain: domain, output: output, bootstraps: map[string]bool{}}
+
+		for _, environment := range domain.Environments {
+			if identity.Signed[environment] {
+				continue
+			}
+
+			owned, err := selectsBootstrap(opts.Select, rename, environment, domain.IssuingMountPath(), domain.EnvironmentCAIssuerName(environment), false)
+			if err != nil {
+				return nil, err
+			}
+
+			run.bootstraps[environment] = owned == bootstrapBoth
+		}
+
+		runs = append(runs, run)
+	}
+
+	return runs, nil
+}
+
+// bootstrapIdentity bootstraps one identity domain's unsigned environment
+// CAs this stack owns, and exports every environment's request under the
+// domain's output: a signed CA's from the apply, an unsigned one's from its
+// bootstrap.
+func bootstrapIdentity(c *pulumi.Context, desired *estate.Desired, run *identityRun, result *apply.Result, opts Options, rename func(string) string) error {
+	in := desired.Inputs()
+	identity := run.domain
 
 	// The identity domain's own root: with one root per party, the CA's
 	// organization is the root that signs it.
@@ -210,7 +281,7 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 	csrs := pulumi.StringMap{}
 
 	for _, environment := range identity.Environments {
-		if in.PKI.Signed[environment] {
+		if run.identity.Signed[environment] {
 			csr, registered := result.CertificateRequests[identity.EnvironmentCAIssuerName(environment)]
 			if registered || opts.Select == nil {
 				csrs[environment] = csr
@@ -219,11 +290,11 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 			continue
 		}
 
-		if !bootstraps[environment] {
+		if !run.bootstraps[environment] {
 			continue
 		}
 
-		zone, err := desired.PrivateZone(environment)
+		zone, err := desired.IdentityZone(identity.Name, environment)
 		if err != nil {
 			return err
 		}
@@ -233,7 +304,7 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 			Mount:            identity.IssuingMountPath(),
 			DefaultLeaseTTL:  identity.Role.Lifetimes.Default,
 			MaxLeaseTTL:      identity.Role.Lifetimes.Maximum,
-			MountDescription: strings.ReplaceAll(in.Text.IdentityBootstrap, "{env}", environment),
+			MountDescription: strings.NewReplacer("{env}", environment, "{domain}", identity.Name).Replace(in.Text.IdentityBootstrap),
 			KeyName:          identity.EnvironmentCAIssuerName(environment),
 			CommonName:       zone + " " + identity.EnvironmentCA.CommonNameSuffix,
 			Organization:     generation.Certificate.Subject.Organization,
@@ -248,7 +319,7 @@ func Deploy(c *pulumi.Context, desired *estate.Desired, opts Options) error {
 	}
 
 	if len(csrs) > 0 || opts.Select == nil {
-		c.Export(opts.EnvironmentCSROutput, csrs)
+		c.Export(run.output, csrs)
 	}
 
 	return nil

@@ -219,7 +219,13 @@ Rotation is a walk, and the order is the safety:
    from the new root.
 4. Prepare a new domain intermediate under the new root, then one new
    environment CA under it for **every** environment. Activate and drain
-   environments independently.
+   environments independently. For workload identity the new environment
+   CAs are a second URI trust domain beside the live one, under the new
+   root, with its own issuing mount and an issuer name that carries the
+   generation (`{generation}` in `environmentCA.issuerNamePattern`): both
+   identity CAs issue in each environment, both roots are trusted, and
+   clusters cut over one at a time
+   ([pki.md](../pki.md#several-identity-domains-per-environment)).
 5. Keep the old root trusted until every old chain has retired. Overlap can
    last years and is intentionally conservative.
 6. Retire the old root only in a separate, approved change

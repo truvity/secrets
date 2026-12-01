@@ -188,7 +188,9 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 	desired.derivation = derivation
 	desired.identityIssuers = map[string]string{}
 
-	if identity := contract.URITrustDomain(in.Identity); identity != nil {
+	// The first identity domain's resources keep their legacy names
+	// (LegacyResourceNames); a further one's were never named otherwise.
+	if identity := firstIdentity(in); identity != nil {
 		for _, environment := range identity.Environments {
 			desired.identityIssuers[environment] = identity.EnvironmentCAIssuerName(environment)
 		}
@@ -282,11 +284,20 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 	// The estate's own private, origin and identity domains stay in root:
 	// the restore check, the identity CAs and the origin names rest on
 	// them there. A party's further domains take namespaces of their own.
-	for _, name := range []string{in.Private, in.Origin, in.Identity} {
+	owned := []string{in.Private, in.Origin}
+	for _, identity := range in.IdentityDomains() {
+		owned = append(owned, identity.Name)
+	}
+
+	for _, name := range owned {
 		if namespace := vendorOf(contract, name); namespace != "" {
 			return fmt.Errorf("estate: trust domain %s is the estate's own (PKI.Private, Origin or Identity) and stays in root, not in namespace %s",
 				name, namespace)
 		}
+	}
+
+	if err := checkIdentityDomains(in); err != nil {
+		return err
 	}
 
 	if err := checkPendingDomains(in); err != nil {
@@ -332,6 +343,61 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 	}
 
 	return nil
+}
+
+// checkIdentityDomains refuses identity domains the estate cannot build
+// apart: a further one (PKI.Identities) that names no URI trust domain of
+// the contract or no zone source, a domain named twice, and two that share
+// an issuing mount, where each environment's CA is bootstrapped as a mount
+// of its own. Nothing keeps their values apart: two domains may constrain
+// one environment's CA to the same SPIFFE trust domain (ADR 0010).
+func checkIdentityDomains(in *PKI) error {
+	seen := map[string]bool{}
+	mounts := map[string]string{}
+
+	for i, identity := range in.IdentityDomains() {
+		if seen[identity.Name] {
+			return fmt.Errorf("estate: identity domain %q is named twice (PKI.Identity and PKI.Identities)", identity.Name)
+		}
+
+		seen[identity.Name] = true
+
+		domain := in.Contract.URITrustDomain(identity.Name)
+		if domain == nil {
+			// PKI.Identity's name was never checked here: an estate whose
+			// contract lacks the domain builds as it did.
+			if i == 0 && in.Identity != "" {
+				continue
+			}
+
+			return fmt.Errorf("estate: identity domain %q is no uri trust domain of the contract", identity.Name)
+		}
+
+		if identity.Zone != ZoneSourcePrivate && identity.Zone != ZoneSourceZones {
+			return fmt.Errorf("estate: identity domain %s has zone source %q: it is %q or %q", identity.Name, identity.Zone, ZoneSourcePrivate, ZoneSourceZones)
+		}
+
+		mount := domain.IssuingMountPath()
+		if other, taken := mounts[mount]; taken {
+			return fmt.Errorf("estate: identity domains %s and %s share the issuing mount %s: each bootstraps its environment CAs in a mount of its own",
+				other, identity.Name, mount)
+		}
+
+		mounts[mount] = identity.Name
+	}
+
+	return nil
+}
+
+// firstIdentity is the first identity domain's contract entry: nil with
+// none, or when the contract has no such domain.
+func firstIdentity(in *PKI) *pki.URITrustDomain {
+	domains := in.IdentityDomains()
+	if len(domains) == 0 {
+		return nil
+	}
+
+	return in.Contract.URITrustDomain(domains[0].Name)
 }
 
 // checkPendingDomains refuses a pending private or origin domain, a pending
@@ -420,9 +486,6 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 		Name: cluster.Name,
 		Zones: map[string]string{
 			in.Private: privateZone,
-			// A workload's identity is a host in its environment's private
-			// zone.
-			in.Identity: privateZone,
 		},
 		Catalog: map[string][]string{
 			pki.CatalogKey(in.Origin, in.OriginRole): slices.Clone(cluster.OriginNames),
@@ -443,13 +506,53 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 		return pki.Environment{}, err
 	}
 
-	// Until an environment's own identity CA is signed it renders NOTHING of
-	// the identity domain: the bootstrap creates its mount and key alone.
-	if !in.Signed[cluster.Name] {
-		environment.PendingCAs = []string{in.Identity}
+	for _, identity := range in.IdentityDomains() {
+		// A workload's identity is a host in its environment's private
+		// zone, or in the domain's own zone of the cluster.
+		if identity.Zone != ZoneSourceZones {
+			environment.Zones[identity.Name] = privateZone
+		} else if in.reachesIdentity(identity.Name, cluster.Name) {
+			zone, err := identityZone(&identity, cluster)
+			if err != nil {
+				return pki.Environment{}, err
+			}
+
+			environment.Zones[identity.Name] = zone
+		}
+
+		// Until an environment's own identity CA is signed it renders
+		// NOTHING of the identity domain: the bootstrap creates its mount
+		// and key alone.
+		if !identity.Signed[cluster.Name] {
+			environment.PendingCAs = append(environment.PendingCAs, identity.Name)
+		}
 	}
 
 	return environment, nil
+}
+
+// reachesIdentity reports whether a URI trust domain of the contract lists
+// the environment.
+func (in *PKI) reachesIdentity(name, environment string) bool {
+	domain := in.Contract.URITrustDomain(name)
+
+	return domain != nil && slices.Contains(domain.Environments, environment)
+}
+
+// identityZone is an identity domain's value for {zone} on one cluster:
+// the private zone, or the cluster's entry in Zones under the domain's
+// name.
+func identityZone(identity *IdentityDomain, cluster *Cluster) (string, error) {
+	zone := cluster.PrivateZone
+	if identity.Zone == ZoneSourceZones {
+		zone = cluster.Zones[identity.Name]
+	}
+
+	if strings.TrimSpace(zone) == "" {
+		return "", fmt.Errorf("estate: cluster %s has no %s zone", cluster.Name, identity.Name)
+	}
+
+	return zone, nil
 }
 
 // furtherZones adds to zones the zone of every DNS trust domain other than
@@ -482,6 +585,14 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 		fed[domain.Name] = true
 	}
 
+	// An identity domain whose zone source is the cluster's zones reads
+	// its own entry where it reaches.
+	for _, identity := range in.IdentityDomains() {
+		if identity.Zone == ZoneSourceZones && in.reachesIdentity(identity.Name, cluster.Name) {
+			fed[identity.Name] = true
+		}
+	}
+
 	names := make([]string, 0, len(cluster.Zones))
 	for name := range cluster.Zones {
 		names = append(names, name)
@@ -491,7 +602,8 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 
 	for _, name := range names {
 		if !fed[name] {
-			return fmt.Errorf("estate: cluster %s has a zone for %q, which is not a further dns trust domain that reaches it", cluster.Name, name)
+			return fmt.Errorf("estate: cluster %s has a zone for %q, which is not a further dns trust domain or a zones-sourced identity domain that reaches it",
+				cluster.Name, name)
 		}
 	}
 

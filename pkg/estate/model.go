@@ -213,9 +213,11 @@ func doorRules(prefix, mount string, intermediate bool) []model.Rule {
 // IdentityBootstrapCSRName is the Pulumi name of the certificate signing
 // request of one environment's root-signed identity CA: named after the
 // mount and the environment, because no issuer existed yet to name it
-// after when the bootstrap created it.
+// after when the bootstrap created it. It is the first identity domain's
+// ([PKI.IdentityDomains]) alone: a further one's request is named after its
+// issuer.
 func (d *Desired) IdentityBootstrapCSRName(environment string) string {
-	identity := d.in.PKI.Contract.URITrustDomain(d.in.PKI.Identity)
+	identity := firstIdentity(&d.in.PKI)
 
 	return identity.IssuingMountPath() + "-" + environment + d.in.PKI.BootstrapSuffix + "-csr"
 }

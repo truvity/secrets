@@ -358,7 +358,19 @@ type (
 		// Signed reports, by environment, whether its root-signed identity
 		// CA is committed yet. Until it is, the environment renders nothing
 		// of the identity domain.
+		//
+		// Identity and Signed are the first identity domain's spelling
+		// ([PKI.IdentityDomains]): its zone source is always
+		// [ZoneSourcePrivate].
 		Signed map[string]bool `yaml:"signed,omitempty"`
+		// Identities are the further workload-identity (URI) trust domains,
+		// after Identity: each with its own root generation (the
+		// contract's), its zone source and its own signed state. Two may
+		// constrain one environment's CA to the same SPIFFE trust domain
+		// (a root rotation) or to different ones (a trust-domain move):
+		// both are trusted at once, and consumers cut over cluster by
+		// cluster (ADR 0010).
+		Identities []IdentityDomain `yaml:"identities,omitempty"`
 		// PendingDomains names the further DNS trust domains whose
 		// intermediate the root has not signed yet (pki.DeriveOptions). Such
 		// a domain renders only its root-namespace mount, key and request
@@ -399,6 +411,47 @@ type (
 		BootstrapSuffix string `yaml:"bootstrapSuffix"`
 	}
 )
+
+// Where an identity domain's per-environment value ({zone}, its SPIFFE trust
+// domain) comes from.
+const (
+	// ZoneSourcePrivate is the cluster's private zone (Cluster.PrivateZone),
+	// the first identity domain's only source.
+	ZoneSourcePrivate = "private"
+	// ZoneSourceZones is the cluster's entry in Cluster.Zones under the
+	// identity domain's name, as a further DNS domain's is.
+	ZoneSourceZones = "zones"
+)
+
+// IdentityDomain is one workload-identity (URI) trust domain the estate
+// builds environment CAs for.
+type IdentityDomain struct {
+	// Name is the contract's URI trust domain.
+	Name string `yaml:"name"`
+	// Zone is where each environment's value for {zone} comes from:
+	// [ZoneSourcePrivate] or [ZoneSourceZones].
+	Zone string `yaml:"zone"`
+	// Signed reports, by environment, whether its root-signed CA under this
+	// domain is committed yet. Until it is, the environment renders nothing
+	// of this domain: its mount and key are bootstrapped, its request
+	// exported (stack.Options.EnvironmentCSROutputs).
+	Signed map[string]bool `yaml:"signed,omitempty"`
+}
+
+// IdentityDomains is every identity domain the estate builds, in order:
+// Identity (with Signed, its zone the private zone) first when it is set,
+// then Identities. The first is the one whose resources keep their legacy
+// names (Desired.LegacyResourceNames, PKI.LegacyRoleIssuers,
+// PKI.BootstrapSuffix).
+func (in *PKI) IdentityDomains() []IdentityDomain {
+	domains := make([]IdentityDomain, 0, 1+len(in.Identities))
+
+	if in.Identity != "" {
+		domains = append(domains, IdentityDomain{Name: in.Identity, Zone: ZoneSourcePrivate, Signed: in.Signed})
+	}
+
+	return append(domains, in.Identities...)
+}
 
 // VendorDoors is how a party namespace's own logins are shaped. Every name
 // is the estate's, with {env} and {vendor} standing for the environment and
