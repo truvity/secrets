@@ -381,3 +381,39 @@ func TestTheIntermediatesDoorNeedsAKnownEnvironment(t *testing.T) {
 	_, err = desired.Model()
 	require.ErrorContains(t, err, `PKI.VendorDoors.IntermediateEnvironment "nope" is no cluster of the estate`)
 }
+
+// A pending domain the server owner's own root signs (ADR 0006's phase A,
+// here a successor beside its predecessor in the same party namespace)
+// adds nothing to the party's door: the party imports nothing into it.
+// The door is what it was without the successor.
+func TestAnAuthoredPendingDomainAddsNothingToTheDoor(t *testing.T) {
+	was, err := estate.Build(withVendorNamespace(t, true))
+	require.NoError(t, err)
+
+	wasModel, err := was.Model()
+	require.NoError(t, err)
+
+	in := withVendorNamespace(t, true)
+	next := *in.PKI.Contract.DNSTrustDomain(vendor)
+	next.Name = successor
+	next.SuccessorOf = vendor
+	next.DomainIntermediate.Name = "example-vendor-a-2027-09"
+	next.Placement.IssuingMount = ""
+	in.PKI.Contract.TrustDomains.DNS = append(in.PKI.Contract.TrustDomains.DNS, next)
+	require.NoError(t, in.PKI.Contract.Validate())
+
+	in.PKI.ClusterIssuers[successor] = "vendor-a-2027-ca"
+	in.PKI.PendingDomains = []string{successor}
+
+	desired, err := estate.Build(in)
+	require.NoError(t, err)
+	require.Len(t, desired.PKI.Pending, 1)
+	assert.Equal(t, "vendor-a", desired.PKI.Pending[0].Namespace)
+
+	m, err := desired.Model()
+	require.NoError(t, err)
+
+	for _, name := range []string{"vendor-a", "vendor-a/alpha"} {
+		assert.Equal(t, grantOf(t, modelNamespace(t, wasModel, name)), grantOf(t, modelNamespace(t, m, name)), "%s's door", name)
+	}
+}

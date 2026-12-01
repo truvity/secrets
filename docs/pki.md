@@ -788,6 +788,16 @@ The lifecycle:
 3. **The party imports** it into the domain's mount through its own login
    to its own namespace: `openbaoctl pki import-intermediate`
    ([ceremony.md](ceremony.md#import-intermediate-a-party-imports-its-own-intermediate)).
+   With `PKI.VendorDoors`, that login is the namespace's door, and while the
+   domain is pending its policy grants on the domain's mount exactly what
+   the import does: `read` of `<mount>/key/<intermediate name>` (the key
+   it pairs the certificate with before writing), `update` of
+   `<mount>/intermediate/set-signed`, and `read` and `update` of
+   `<mount>/issuer/+` (the issuers set-signed makes, the one it names,
+   and the read-back). Nothing else of the mount, nothing of another
+   mount or namespace, no issuing mount (none exists yet). Once the import
+   verifies, the domain is a PKI mount of the namespace and the door's
+   grant is every party door's.
 4. **The server owner's next run reads it back before it builds the desired
    state** (`stack.ReadImports`, with its own login: `apply.LoginServer`)
    and verifies it (`Contract.VerifyImported`): it chains to the pinned
@@ -821,7 +831,11 @@ run finds its certificate missing or failing verification while any of its
 issuing CAs exists in an environment it reaches, `ReadImports` fails the
 run rather than build the domain as pending, which would delete them. Going
 back to pending is a reviewed change to the inputs. A read that fails is an
-error too, never a pending domain. A domain under an external root is never
+error too, never a pending domain -- but a namespace or mount that does
+not exist yet is no failure: the first run reads before its own apply
+creates the party namespace and the mount, OpenBAO answers 404
+(`namespace not found`, or no route for the mount; 2.6 and 2.7 alike), and
+the domain is pending under the same guard. A domain under an external root is never
 listed in `PKI.PendingDomains` / `DeriveOptions.PendingDomains`: whether it
 is pending is read from the server.
 

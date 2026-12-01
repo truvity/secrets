@@ -2,9 +2,11 @@ package stack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/truvity/secrets/pkg/apply"
 	"github.com/truvity/secrets/pkg/ceremony"
 	"github.com/truvity/secrets/pkg/estate"
 	"github.com/truvity/secrets/pkg/pki"
@@ -50,7 +52,10 @@ type (
 // and the run stops rather than build the domain as pending, which would
 // delete them. Going back to pending is a reviewed change to the inputs. A
 // read that fails is an error too, never a pending domain: a preview of an
-// estate with such a domain needs the server reachable.
+// estate with such a domain needs the server reachable. A read of a
+// namespace or mount that does not exist yet (the first run, which creates
+// the party namespace and the mount after this read) is not a failure: it
+// holds nothing imported, and the domain is pending under the same guard.
 func ReadImports(ctx context.Context, reader ImportReader, in *estate.Inputs, requests map[string]string) (*Imports, error) {
 	contract := in.PKI.Contract
 	if contract == nil {
@@ -65,9 +70,17 @@ func ReadImports(ctx context.Context, reader ImportReader, in *estate.Inputs, re
 			continue
 		}
 
-		// A read that fails is no answer: the run stops, never guesses.
+		// A read that fails is no answer: the run stops, never guesses. A
+		// namespace or mount that does not exist yet is an answer (OpenBAO's
+		// 404, apply.ErrNotFound): the first run creates them, after this
+		// read. It holds nothing imported, so it is pending -- unless the
+		// domain's issuing CAs exist, which the guard below refuses.
 		certificate, key, err := reader.ReadIntermediate(ctx, domain.Namespace, domain.DomainMountPath(), domain.DomainIntermediate.Name)
-		if err != nil {
+
+		switch {
+		case errors.Is(err, apply.ErrNotFound):
+			certificate, key = "", ceremony.MountKey{}
+		case err != nil:
 			return nil, fmt.Errorf("stack: trust domain %s: read %s/%s: %w", domain.Name, domain.Namespace, domain.DomainMountPath(), err)
 		}
 
@@ -112,6 +125,10 @@ func existingIssuingCAs(ctx context.Context, reader ImportReader, in *estate.Inp
 		issuer := domain.DomainIntermediate.Name + "-" + environment
 
 		exists, err := reader.IssuerExists(ctx, namespace, domain.IssuingMountPath(), issuer)
+		if errors.Is(err, apply.ErrNotFound) {
+			exists, err = false, nil
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("stack: trust domain %s: read %s/%s: %w", domain.Name, namespace, domain.IssuingMountPath(), err)
 		}

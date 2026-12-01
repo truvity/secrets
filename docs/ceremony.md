@@ -323,6 +323,15 @@ same code.
 It prints the certificate's SHA-256, its public key's (SPKI) SHA-256 and the
 root's: compare them with the server owner through a channel of your own.
 
+Your login is your namespace's door (`PKI.VendorDoors` on the server
+owner's side). While the domain is pending, the door grants on the domain's
+mount what this command does and no more: `read` of
+`<mount>/key/<intermediate name>`, `update` of
+`<mount>/intermediate/set-signed`, and `read` and `update` of
+`<mount>/issuer/+`. Pointed at another namespace (`--server-namespace`),
+even at a mount of the same name, its first read is refused and nothing is
+written.
+
 ## 4. The break-glass server certificate
 
 For the two moments OpenBAO cannot issue its own serving certificate: it
