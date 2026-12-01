@@ -643,12 +643,18 @@ func job(in *Inputs, j Job, access builder.Access) builder.Workload {
 // canary, the authority of every mount whose chain is trusted, and on the
 // private domain's issuing mounts the certificates and the restore role it
 // issues from.
+//
+// The policy lives in root, where the restore check logs in. A domain
+// intermediate in a party's own namespace is read from there by OpenBAO's
+// namespaced path, `<namespace>/<mount>/...`, as the environments' issuing
+// CAs are; never as a root mount of the same name, which is no mount at
+// all.
 func restoreCheckAccess(in *Inputs, desired *Desired) builder.Access {
 	access := builder.Access{builder.Rules(builder.NamespacesRule())}
 
 	for i := range desired.PKI.Domains {
 		domain := &desired.PKI.Domains[i]
-		access = append(access, builder.CA("", domain.Mount, domain.IssuerName))
+		access = append(access, builder.CA(domain.Namespace, domain.Mount, domain.IssuerName))
 	}
 
 	for i := range desired.Namespaces {

@@ -17,6 +17,16 @@ func withSuccessor(t *testing.T) estate.Inputs {
 	t.Helper()
 
 	in := withVendorDomain(t)
+	addSuccessor(t, &in)
+
+	return in
+}
+
+// addSuccessor adds the vendor domain's successor to in: a copy of the
+// vendor domain as in holds it (its root generation and namespace too).
+func addSuccessor(t *testing.T, in *estate.Inputs) {
+	t.Helper()
+
 	contract := in.PKI.Contract
 
 	next := *contract.DNSTrustDomain(vendor)
@@ -37,8 +47,6 @@ func withSuccessor(t *testing.T) estate.Inputs {
 			in.Clusters[i].Zones[successor] = zone
 		}
 	}
-
-	return in
 }
 
 // A pending successor renders its mount, key and request alone, and every
