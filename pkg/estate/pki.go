@@ -2,6 +2,7 @@ package estate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -723,10 +724,19 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 		path := authority.NamespacePath()
 
 		// A credential role signs a person's own request and reads its
-		// subject from a people's mount: a party's namespace holds none.
+		// subject from the roster login of its own namespace
+		// ([vendorRoster]): the party's `<vendor>/<env>`, where its
+		// issuing mount is.
 		if len(authority.CredentialRoles) > 0 {
-			return fmt.Errorf("estate: trust domain %s in namespace %s declares credential roles; a party's namespace signs no person's request",
-				authority.Domain, authority.Namespace)
+			mount := inputs.Roster.Door().Path
+
+			for j := range authority.CredentialRoles {
+				if subject := authority.CredentialRoles[j].SubjectMount; subject != mount {
+					return fmt.Errorf("estate: trust domain %s in namespace %s: credential role %s reads its subject from %q, "+
+						"but a party's roster login is the roster's own mount %q",
+						authority.Domain, authority.Namespace, authority.CredentialRoles[j].Name, subject, mount)
+				}
+			}
 		}
 
 		login, err := configureIssuingCA(inputs, at(path), authority)
@@ -735,6 +745,10 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 		}
 
 		desired.vendorLogins[path] = append(desired.vendorLogins[path], login)
+	}
+
+	if err := vendorRoster(desired, inputs); err != nil {
+		return err
 	}
 
 	// Each party's own namespace, then its children, in the order they
@@ -757,6 +771,63 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 	}
 
 	desired.Vendors = ordered
+
+	return nil
+}
+
+// vendorRoster gives each party namespace `<vendor>/<env>` whose issuing
+// CAs declare credential roles the roster's login (the roster's people-and-
+// jobs door, the same mount and role as an environment's), and a group and
+// policy for each level group of a project that a role of that namespace
+// belongs to: {PKI.DBProjectRole}-{project}-{level}, signing in the
+// namespace that holds the role, as the environment's own level groups do
+// in theirs. The login must be in the signing namespace: a credential role
+// reads its subject from an auth mount of its own namespace.
+//
+// A namespace with no credential role gets nothing, so a party's view and
+// model without one are what they were. The shared client role
+// (PKI.DBClientRole) and the DBA groups stay with the private domain.
+func vendorRoster(desired *Desired, inputs *Inputs) error {
+	roster := inputs.Roster.Door()
+
+	declares := func(ca *IssuingCA, role string) bool {
+		return slices.ContainsFunc(ca.CredentialRoles, func(r CredentialRole) bool { return r.Name == role })
+	}
+
+	for i := range desired.Vendors {
+		namespace := &desired.Vendors[i]
+
+		_, env, nested := strings.Cut(namespace.Name, "/")
+		if !nested || !slices.ContainsFunc(namespace.IssuingCAs, func(ca IssuingCA) bool { return len(ca.CredentialRoles) > 0 }) {
+			continue
+		}
+
+		access := map[string]builder.Access{}
+
+		for _, project := range projectsIn(inputs.Projects, env) {
+			for _, level := range dbLevelRoles(inputs, env, project) {
+				for j := range namespace.IssuingCAs {
+					if declares(&namespace.IssuingCAs[j], level.role) {
+						access[level.group] = append(access[level.group], builder.Sign(namespace.IssuingCAs[j].Mount, level.role))
+					}
+				}
+			}
+		}
+
+		view := namespace
+		view.Auth = []model.JWTMount{{Path: roster.Path, DiscoveryURL: roster.DiscoveryURL, Roles: roster.Roles}}
+
+		for _, group := range slices.Sorted(maps.Keys(access)) {
+			rules, err := access[group].Rules("")
+			if err != nil {
+				return fmt.Errorf("estate: %s: group %s: %w", namespace.Name, group, err)
+			}
+
+			policy, grant := inputs.Roster.JobGrant(group, rules...)
+			view.Policies = append(view.Policies, policy)
+			view.Groups = append(view.Groups, grant)
+		}
+	}
 
 	return nil
 }

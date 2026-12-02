@@ -297,16 +297,6 @@ func refusesOutsideTheApply(t *testing.T, name string, grant map[string][]string
 	assert.True(t, matches("a/*", "a/b/c"))
 }
 
-func TestCredentialRolesAreRefusedInAPartyNamespace(t *testing.T) {
-	in := withVendorNamespace(t, false)
-	vendorDomain := in.PKI.Contract.DNSTrustDomain(vendor)
-	vendorDomain.CredentialRoles = slices.Clone(in.PKI.Contract.DNSTrustDomain(in.PKI.Private).CredentialRoles)
-	require.NotEmpty(t, vendorDomain.CredentialRoles, "the example's private domain declares a credential role")
-	require.NoError(t, in.PKI.Contract.Validate())
-
-	wantBuildError(t, in, "declares credential roles; a party's namespace signs no person's request")
-}
-
 // The estate's model splits as the server owner's and the party's runs
 // would: every resource of the party's namespaces exactly once, the party's
 // only inside its PKI mounts.

@@ -296,8 +296,10 @@ role pins on every certificate, a lowercase identifier that may also contain `-`
 or change it, so a relying party can read it as an attribute of the role),
 `usage`, `keyCurve`, and `lifetimes` (`default` and
 `maximum`; `renewBefore` is refused, a credential is minted for one use and
-must sit inside the domain's own leaf lifetimes). Nothing grants them: which
-groups may sign with one is the consumer's policy.
+must sit inside the domain's own leaf lifetimes). Nothing here grants them:
+which groups may sign with one is the consumer's policy. A domain in a party's
+namespace may declare them too (ADR 0008, amended 2026-12-02): the issuing CA is
+in `<vendor>/<env>`, and so is the roster login the role's `subjectMount` names.
 
 ## Per-environment identity CAs, and why
 

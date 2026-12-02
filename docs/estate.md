@@ -47,6 +47,18 @@ no project's own namespace (a project's namespace is reached by the project's
 deployer, approver and viewer groups, and by the installation's operators); its database client group and every
 project's DBA group sign on the private domain's `PKI.DBClientRole`.
 
+A project's database level groups sign with `{PKI.DBProjectRole}-{project}-{level}` in
+the namespace of whichever domain declares that role: the environment's own for a
+domain in root, a party's `<vendor>/<env>` for a party's domain (ADR 0008's
+2026-12-02 amendment). A party namespace with credential roles gets the roster's
+people-and-jobs login (the roster's own mount and role, `jwt-roster` and `roster` by
+default, which a credential role's `subjectMount` must name), and a group and policy
+for each level group that signs there; a party namespace with none gets nothing of
+it. `Desired.DBRoles()` lists each role with the namespace and mount it signs in and
+the login namespace, mount and role its holder authenticates through
+(`DBRole.SignPath()` is `<mount>/sign/<role>`); `IssuerView.Mount` and
+`IssuerView.Namespace` give the same for a cluster issuer.
+
 ## Root
 
 `Names.Jobs` are the root jobs on `Names.RootMount`: the snapshot, the

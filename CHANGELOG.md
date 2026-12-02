@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/estate`: a domain in a party's namespace may declare credential roles (ADR 0008, amended 2026-12-02).** A person's database credential belongs to the party that owns the database, so the refusal (`a party's namespace signs no person's request`) is withdrawn. A party's `<vendor>/<env>` whose issuing CAs declare credential roles now gets the roster's people-and-jobs login in it, the roster's own mount and role (`jwt-roster` and `roster` by default) with the same audience and claims as an environment's, because a credential role reads its subject from an auth mount of the namespace it signs in; a role whose `subjectMount` is any other mount is refused by name. A project's database level groups (`{PKI.DBProjectRole}-{project}-{level}`) now sign in the namespace of the domain that declares the role, not always the private domain's: a group and a policy on that one sign path in each namespace that declares one, admitted through the roster's login alone. The shared client role (`PKI.DBClientRole`) and the DBA groups stay with the private domain. `Desired.DBRoles()` lists each role with the namespace and mount it signs in and the login namespace, mount and role its holder authenticates through (`DBRole.SignPath()`), and `IssuerView.Mount` names the issuing mount beside `IssuerView.Namespace`. A party's domain with no credential roles, a pending domain (it derives no role of any kind until it is signed or imported) and an estate with no party domain render exactly what they did; a root domain's credential role of the project-level name now also gets its group's grant, where before only the private domain's did.
+
 ## v0.57.3
 
 ### Fixed
