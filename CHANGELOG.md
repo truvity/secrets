@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Changed
+
+- **`pkg/estate`: the shared database client role is optional.** An empty `PKI.DBClientRole` (YAML `dbClientRole`) now says the estate has no shared client role, where before `Build` refused every estate whose private domain did not declare one. Without it the estate grants no `{env}:db:client` group and no project DBA group a signing path (the DBA groups then have no signing grant), and `Desired.DBRoles()` lists no shared client role; the per-project and per-customer level grants are untouched. A `DBClientRole` that is set but not declared on the private domain is still refused with the same message, so a typo fails loudly. Every estate that sets it renders byte-for-byte what it did.
+
 ## v0.59.0
 
 ### Added

@@ -162,8 +162,9 @@ is repaired by giving it one, not by refusing the roles.
   the namespace of the domain that declares the role, not always the
   private domain's: a group and a policy on that one sign path, admitted
   through the roster's login alone, in each namespace that declares one.
-  The shared client role (`PKI.DBClientRole`) and the DBA groups stay with
-  the private domain, which every estate declares; a role is the project's
+  The shared client role (`PKI.DBClientRole`, optional: empty means the
+  estate has none, and then the DBA groups have no signing grant) and the
+  DBA groups stay with the private domain, which every estate declares; a role is the project's
   by its name, and the contract has no other notion of ownership.
   A project with a catalog row (`Inputs.ProjectCatalog`: vendor, product
   and customer) is the exception to "by its name": its role is

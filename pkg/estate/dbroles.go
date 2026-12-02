@@ -10,7 +10,7 @@ import (
 // a consumer needs to publish the sign path of a database
 // ([DBRole.SignPath]) and the login that reaches it.
 //
-// A role is the shared client role ([PKI.DBClientRole], Project and Level
+// A role is the shared client role ([PKI.DBClientRole], where the estate has one; Project and Level
 // empty, Group the environment's client group) or one project level's
 // ([PKI.DBProjectRole]-{project}-{level}, or for a project with a catalog row
 // [PKI.DBProjectRole]-{vendor}-{product}-{customer}-{level}). It sits in the namespace of the
@@ -97,7 +97,7 @@ func (d *Desired) DBRoles() []DBRole {
 		for _, namespace := range inEnvironment(env) {
 			for j := range namespace.IssuingCAs {
 				ca := &namespace.IssuingCAs[j]
-				if ca.TrustDomain == in.PKI.Private && declares(ca, in.PKI.DBClientRole) {
+				if in.PKI.DBClientRole != "" && ca.TrustDomain == in.PKI.Private && declares(ca, in.PKI.DBClientRole) {
 					add(env, ca, namespace.Name, "", "", in.Groups.Name(env, in.Groups.Database, in.Groups.DatabaseClient), in.PKI.DBClientRole)
 				}
 			}
