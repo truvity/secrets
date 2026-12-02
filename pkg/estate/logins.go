@@ -519,8 +519,11 @@ type levelRole struct {
 }
 
 // dbLevelRoles are the project's level groups in one environment that hold a
-// policy, each with its role ({PKI.DBProjectRole}-{project}-{level}); none
-// where the estate declares no such role.
+// policy, each with its role: {PKI.DBProjectRole}-{project}-{level}, or
+// {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level} for a project
+// with a catalog row ([Inputs.ProjectCatalog], [Inputs.dbRoleName]); none
+// where the estate declares no such role. The group is Groups.Name's for the
+// project as it is named in Projects, with or without a row.
 func dbLevelRoles(in *Inputs, env, project string) []levelRole {
 	var out []levelRole
 
@@ -532,7 +535,7 @@ func dbLevelRoles(in *Inputs, env, project string) []levelRole {
 
 		out = append(out, levelRole{
 			project: project, level: level, group: group,
-			role: fmt.Sprintf("%s-%s-%s", in.PKI.DBProjectRole, project, level),
+			role: in.dbRoleName(project, level),
 		})
 	}
 
@@ -557,8 +560,9 @@ func dbLevelRoles(in *Inputs, env, project string) []levelRole {
 // its holder, and each database maps its own holders.
 //
 // A project's level groups ({env}:{project}:{level}, Groups.DBLevels) each
-// sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level},
-// whose pinned OU names the database role the certificate opens. Only
+// sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level}
+// (with a catalog row, {PKI.DBProjectRole}-{vendor}-{product}-{customer}-
+// {level}), whose pinned OU names the database role the certificate opens. Only
 // where the contract declares that role: a project without it has no such
 // group grant. They do not depend on the DBA group. The role is the
 // project's wherever a domain declares it: in root's environment namespace

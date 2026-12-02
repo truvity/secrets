@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/estate`: a project's database roles per customer, from its catalog row.** `Inputs.ProjectCatalog` (YAML `projectCatalog`) maps a project of `Projects` to a `CatalogRow` (`vendor`, `product`, `customer`). A project with a row signs with `{PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}` (for example `db-acme-shop-generic-admin`) instead of `{PKI.DBProjectRole}-{project}-{level}`: the name is joined from the row's three parts and never split, or matched by prefix, suffix or substring, so a project whose product or customer contains another's gets only its own grants. The level group is named as before, `Groups.Name(env, project, level)` with the project's key in `Projects`. The grant is made wherever a domain of the namespace declares exactly that role: in the environment's namespace, in a party's `<vendor>/<env>`, and in `Desired.DBRoles()` (with `Group` set), all from one derivation. `Build` refuses a row with an empty part or one containing whitespace, `/` or `:`, a row for a project not in `Projects`, and two projects that derive the same role in an environment. An estate with no `ProjectCatalog` builds byte-identical desired state, model and `DBRoles()`.
+
 ## v0.58.0
 
 ### Added

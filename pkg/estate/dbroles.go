@@ -12,7 +12,8 @@ import (
 //
 // A role is the shared client role ([PKI.DBClientRole], Project and Level
 // empty, Group the environment's client group) or one project level's
-// ([PKI.DBProjectRole]-{project}-{level}). It sits in the namespace of the
+// ([PKI.DBProjectRole]-{project}-{level}, or for a project with a catalog row
+// [PKI.DBProjectRole]-{vendor}-{product}-{customer}-{level}). It sits in the namespace of the
 // trust domain that declares it: an environment's own for a domain in root,
 // a party's `<vendor>/<env>` for a party's. The roster's login is in that
 // same namespace, because a credential role reads its subject from an auth

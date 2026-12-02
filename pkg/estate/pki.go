@@ -779,7 +779,9 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 // CAs declare credential roles the roster's login (the roster's people-and-
 // jobs door, the same mount and role as an environment's), and a group and
 // policy for each level group of a project that a role of that namespace
-// belongs to: {PKI.DBProjectRole}-{project}-{level}, signing in the
+// belongs to: {PKI.DBProjectRole}-{project}-{level} (or the per-customer
+// {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}, see
+// [Inputs.ProjectCatalog]), signing in the
 // namespace that holds the role, as the environment's own level groups do
 // in theirs. The login must be in the signing namespace: a credential role
 // reads its subject from an auth mount of its own namespace.

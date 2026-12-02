@@ -90,6 +90,10 @@ func Build(in Inputs) (Desired, error) {
 		return Desired{}, fmt.Errorf("estate: no management cluster")
 	}
 
+	if err := in.validateCatalog(); err != nil {
+		return Desired{}, err
+	}
+
 	clusters := slices.Clone(in.Clusters)
 	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Name < clusters[j].Name })
 

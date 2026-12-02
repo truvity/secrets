@@ -165,6 +165,13 @@ is repaired by giving it one, not by refusing the roles.
   The shared client role (`PKI.DBClientRole`) and the DBA groups stay with
   the private domain, which every estate declares; a role is the project's
   by its name, and the contract has no other notion of ownership.
+  A project with a catalog row (`Inputs.ProjectCatalog`: vendor, product
+  and customer) is the exception to "by its name": its role is
+  `{PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}`, joined from
+  the row's parts and never split, or matched by prefix or substring, so a
+  project whose parts contain another's cannot take its grants; `Build`
+  refuses two projects that derive one role. Without a row the name is the
+  project's, as before (docs/estate.md).
 - `Desired.DBRoles()` records each role's namespace, login namespace,
   mount and role, and `IssuerView` names its mount beside its namespace, so
   a consumer renders the sign path and the login.
