@@ -27,6 +27,9 @@ type (
 		// domain in root: the issuer's server namespace, and the one its
 		// login is in, is then `<Namespace>/<env>` ([IssuerView.ServerNamespace]).
 		Namespace string
+		// Mount is the issuing mount, in the server namespace
+		// ([IssuerView.ServerNamespace]); SignPath is under it.
+		Mount string
 		// SignPath is `<issuing mount>/sign/<role>`: the one endpoint the
 		// issuer's login may use.
 		SignPath string
@@ -195,7 +198,7 @@ func (in *PKI) view(name, domain, role, login string, shared bool) (IssuerView, 
 		return IssuerView{}, err
 	}
 
-	view := IssuerView{Name: name, SignPath: mount + "/sign/" + role, LoginRole: login, Namespace: vendorOf(in.Contract, domain)}
+	view := IssuerView{Name: name, Mount: mount, SignPath: mount + "/sign/" + role, LoginRole: login, Namespace: vendorOf(in.Contract, domain)}
 	if shared {
 		view.Audience = in.AudiencePrefix + login
 	}

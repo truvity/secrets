@@ -119,8 +119,8 @@ func environmentSpec(in *Inputs, cluster *Cluster, writers []Writer, desired *De
 		return builder.Environment{}, err
 	}
 
-	environment.Grants = groupGrants(in, env, dbClient, func(role string) (builder.Clause, bool) {
-		return credentialSign(in, desired, env, role)
+	environment.Grants = groupGrants(in, env, dbClient, func(role string) []builder.Clause {
+		return credentialSign(desired, env, role)
 	})
 
 	if env == in.Management {
@@ -486,9 +486,14 @@ func dbClientRole(in *Inputs, desired *Desired, env string) (builder.Clause, err
 	return builder.Clause{}, fmt.Errorf("estate: %s has no private issuing CA to sign database clients with", env)
 }
 
-// credentialSign is the clause that signs with a credential role of the
-// environment's private issuing CA, and whether the contract declares it.
-func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Clause, bool) {
+// credentialSign is the clauses that sign with a credential role of the
+// environment's own issuing CAs (the domains that live in root), one per
+// domain that declares it: none when the contract declares it nowhere
+// there. A party's domain declares its own in its own namespace
+// ([configureVendors]).
+func credentialSign(desired *Desired, env, role string) []builder.Clause {
+	var out []builder.Clause
+
 	for i := range desired.Namespaces {
 		namespace := &desired.Namespaces[i]
 		if namespace.Name != env {
@@ -497,17 +502,41 @@ func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Cla
 
 		for j := range namespace.IssuingCAs {
 			issuing := &namespace.IssuingCAs[j]
-			if issuing.TrustDomain != in.PKI.Private {
-				continue
-			}
 
 			if slices.ContainsFunc(issuing.CredentialRoles, func(r CredentialRole) bool { return r.Name == role }) {
-				return builder.Sign(issuing.Mount, role), true
+				out = append(out, builder.Sign(issuing.Mount, role))
 			}
 		}
 	}
 
-	return builder.Clause{}, false
+	return out
+}
+
+// levelRole is one level group of a project's database and the credential
+// role it signs with.
+type levelRole struct {
+	project, level, group, role string
+}
+
+// dbLevelRoles are the project's level groups in one environment that hold a
+// policy, each with its role ({PKI.DBProjectRole}-{project}-{level}); none
+// where the estate declares no such role.
+func dbLevelRoles(in *Inputs, env, project string) []levelRole {
+	var out []levelRole
+
+	for _, level := range in.Groups.DBLevels {
+		group := in.Groups.Name(env, project, level)
+		if !in.Groups.Holds(group) || in.PKI.DBProjectRole == "" {
+			continue
+		}
+
+		out = append(out, levelRole{
+			project: project, level: level, group: group,
+			role: fmt.Sprintf("%s-%s-%s", in.PKI.DBProjectRole, project, level),
+		})
+	}
+
+	return out
 }
 
 // groupGrants are the groups people hold in one environment.
@@ -531,8 +560,10 @@ func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Cla
 // sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level},
 // whose pinned OU names the database role the certificate opens. Only
 // where the contract declares that role: a project without it has no such
-// group grant. They do not depend on the DBA group.
-func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(role string) (builder.Clause, bool)) []builder.Grant {
+// group grant. They do not depend on the DBA group. The role is the
+// project's wherever a domain declares it: in root's environment namespace
+// here, in a party's namespace by [configureVendors].
+func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(role string) []builder.Clause) []builder.Grant {
 	groups := &in.Groups
 	grants := []builder.Grant{{Name: groups.Name(env, groups.OpenBAO, groups.Writer), Access: builder.Access{builder.Write("")}}}
 
@@ -562,14 +593,9 @@ func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(rol
 			grants = append(grants, builder.Grant{Name: dba, Access: builder.Access{dbClient}})
 		}
 
-		for _, level := range groups.DBLevels {
-			group := groups.Name(env, project, level)
-			if !groups.Holds(group) || in.PKI.DBProjectRole == "" {
-				continue
-			}
-
-			if clause, ok := signs(fmt.Sprintf("%s-%s-%s", in.PKI.DBProjectRole, project, level)); ok {
-				grants = append(grants, builder.Grant{Name: group, Access: builder.Access{clause}})
+		for _, level := range dbLevelRoles(in, env, project) {
+			if clauses := signs(level.role); len(clauses) > 0 {
+				grants = append(grants, builder.Grant{Name: level.group, Access: builder.Access(clauses)})
 			}
 		}
 	}

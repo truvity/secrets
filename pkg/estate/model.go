@@ -80,6 +80,14 @@ func (d *Desired) vendorNamespaces() ([]model.Namespace, error) {
 			namespace.Policies = policies
 		}
 
+		// A party namespace with credential roles has the roster's login
+		// and the groups that sign with them ([vendorRoster]).
+		if len(view.Auth) > 0 {
+			namespace.Auth = append(namespace.Auth, d.in.Roster.Door())
+			namespace.Policies = append(namespace.Policies, slices.Clone(view.Policies)...)
+			namespace.Groups = append(namespace.Groups, slices.Clone(view.Groups)...)
+		}
+
 		out = append(out, namespace)
 	}
 
@@ -125,7 +133,7 @@ func (d *Desired) vendorDoors(out *model.Desired) error {
 
 		for j := range namespace.Auth {
 			if namespace.Auth[j].Path == doors.Mount {
-				return fmt.Errorf("estate: PKI.VendorDoors.Mount %s is also %s's cluster mount", doors.Mount, namespace.Name)
+				return fmt.Errorf("estate: PKI.VendorDoors.Mount %s is also an auth mount of %s", doors.Mount, namespace.Name)
 			}
 		}
 

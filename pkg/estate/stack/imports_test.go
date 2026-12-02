@@ -317,6 +317,51 @@ func TestAVerifiedDomainThatNoLongerVerifiesFailsTheRun(t *testing.T) {
 	})
 }
 
+// A domain under an external root that declares credential roles has their
+// roster login in its namespace once its import verifies, and none before:
+// a domain that waits for the party's import renders no role of any kind.
+func TestAnImportedDomainsCredentialRolesGetTheirLoginOnImport(t *testing.T) {
+	in := externalInputs(t, newParty(t))
+
+	vendor := in.PKI.Contract.DNSTrustDomain(example.VendorDomain)
+	role := in.PKI.Contract.DNSTrustDomain(in.PKI.Private).CredentialRoles[0]
+	role.Name = "db-shop-admin"
+	vendor.CredentialRoles = []pki.CredentialRole{role}
+
+	in.Groups.DBLevels, in.PKI.DBProjectRole = []string{"admin"}, "db"
+
+	if err := in.PKI.Contract.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	groups := func(imported []string) []string {
+		in.PKI.ImportedDomains = imported
+
+		desired, err := estate.Build(in)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+
+		var names []string
+
+		for _, namespace := range desired.Vendors {
+			for _, group := range namespace.Groups {
+				names = append(names, namespace.Name+" "+group.Name)
+			}
+		}
+
+		return names
+	}
+
+	if got := groups(nil); len(got) != 0 {
+		t.Errorf("a pending domain renders groups: %v", got)
+	}
+
+	if got, want := groups([]string{example.VendorDomain}), []string{"vendor-a/alpha alpha:shop:admin"}; !slices.Equal(got, want) {
+		t.Errorf("an imported domain's groups = %v, want %v", got, want)
+	}
+}
+
 // A domain under an external root is never listed as pending: the estate
 // refuses it.
 func TestAnExternalRootDomainIsNeverListedPending(t *testing.T) {
