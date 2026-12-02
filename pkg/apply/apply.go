@@ -110,6 +110,18 @@ type (
 		// Certificates are the self-signed issuers' certificates, by
 		// issuer name: public trust anchors.
 		Certificates map[string]pulumi.StringOutput
+		// IssuingCertificates are the signed issuing CAs' certificate
+		// chains, by issuer name (unique across the contract): a CA the
+		// apply had another issuer sign, in an environment's namespace or a
+		// party's. Each value is PEM, leaf first: the issuing CA's own
+		// certificate, then its signer, then the signer's parents, ending
+		// at the root when the signer's mount holds the chain up to it
+		// (the apply imports every issuer with its parents). Each
+		// certificate appears once. What a consumer trusts to accept a
+		// certificate the issuing CA signed, for example a database's
+		// client-CA bundle. An External or Imported issuer is not here: the
+		// apply holds no signature of it.
+		IssuingCertificates map[string]pulumi.StringOutput
 		// CertificateRequests are the External issuers' requests, by
 		// issuer name: what the external signer signs.
 		CertificateRequests map[string]pulumi.StringOutput

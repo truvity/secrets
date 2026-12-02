@@ -73,6 +73,7 @@ func newApplier(c *pulumi.Context, desired *model.Desired, opts Options) (*appli
 		opts:    opts,
 		result: &Result{
 			Certificates:        map[string]pulumi.StringOutput{},
+			IssuingCertificates: map[string]pulumi.StringOutput{},
 			CertificateRequests: map[string]pulumi.StringOutput{},
 			SSHCAPublicKeys:     map[MountRef]pulumi.StringOutput{},
 			SSHHostCAPublicKeys: map[MountRef]pulumi.StringOutput{},

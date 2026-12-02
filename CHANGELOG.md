@@ -7,6 +7,10 @@ from v0.2.0 on the Go module and `openbaoctl` with them.
 
 ## Unreleased
 
+### Added
+
+- **`pkg/apply`: `Result.IssuingCertificates`, each signed issuing CA's certificate chain.** For every issuer the apply had another issuer sign, in an environment's namespace or a party's, the result holds its chain by issuer name: PEM, the issuing CA's own certificate first, then its signer, then the signer's chain as the server returns it (ending at the root when the signer's mount holds the chain up to it), each certificate once. It is what a consumer trusts to accept a certificate that issuing CA signed, for example a database's client-CA bundle. An External or Imported issuer has no entry. It is read from the signature the apply already registers: no resource is added and no existing resource's inputs or options change.
+
 ### Changed
 
 - **`pkg/estate`: the shared database client role is optional.** An empty `PKI.DBClientRole` (YAML `dbClientRole`) now says the estate has no shared client role, where before `Build` refused every estate whose private domain did not declare one. Without it the estate grants no `{env}:db:client` group and no project DBA group a signing path (the DBA groups then have no signing grant), and `Desired.DBRoles()` lists no shared client role; the per-project and per-customer level grants are untouched. A `DBClientRole` that is set but not declared on the private domain is still refused with the same message, so a typo fails loudly. Every estate that sets it renders byte-for-byte what it did.
