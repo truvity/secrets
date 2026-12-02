@@ -461,7 +461,16 @@ func fleetLogins(in *Inputs, environment *builder.Environment, env string) error
 // dbClientRole is what the database client credential signs with: the
 // contract's database client role on the environment's private issuing CA,
 // whose mount the derivation decided. What is added here is who may sign.
-func dbClientRole(in *Inputs, desired *Desired, env string) (builder.Clause, error) {
+//
+// The role is optional: an empty PKI.DBClientRole says the estate has none
+// (its people hold per-project or per-customer database roles instead), and
+// the result is nil. A name that is set must be declared, so a typo still
+// fails here.
+func dbClientRole(in *Inputs, desired *Desired, env string) (*builder.Clause, error) {
+	if in.PKI.DBClientRole == "" {
+		return nil, nil
+	}
+
 	for i := range desired.Namespaces {
 		namespace := &desired.Namespaces[i]
 		if namespace.Name != env {
@@ -475,15 +484,17 @@ func dbClientRole(in *Inputs, desired *Desired, env string) (builder.Clause, err
 			}
 
 			if !slices.ContainsFunc(issuing.CredentialRoles, func(r CredentialRole) bool { return r.Name == in.PKI.DBClientRole }) {
-				return builder.Clause{}, fmt.Errorf("estate: %s: the PKI contract declares no %s credential role on the %s trust domain",
+				return nil, fmt.Errorf("estate: %s: the PKI contract declares no %s credential role on the %s trust domain",
 					env, in.PKI.DBClientRole, in.PKI.Private)
 			}
 
-			return builder.Sign(issuing.Mount, in.PKI.DBClientRole), nil
+			clause := builder.Sign(issuing.Mount, in.PKI.DBClientRole)
+
+			return &clause, nil
 		}
 	}
 
-	return builder.Clause{}, fmt.Errorf("estate: %s has no private issuing CA to sign database clients with", env)
+	return nil, fmt.Errorf("estate: %s has no private issuing CA to sign database clients with", env)
 }
 
 // credentialSign is the clauses that sign with a credential role of the
@@ -557,7 +568,10 @@ func dbLevelRoles(in *Inputs, env, project string) []levelRole {
 // The database client role admits the UNION of the environment's client
 // group and every project's DBA group, on the one sign path, for whichever
 // of those groups hold a policy (Groups.Holds): the certificate names only
-// its holder, and each database maps its own holders.
+// its holder, and each database maps its own holders. An estate with no
+// client role (dbClient nil, PKI.DBClientRole empty) grants neither group:
+// the DBA groups then have no signing grant at all, and the level groups
+// below are the people's way to a database credential.
 //
 // A project's level groups ({env}:{project}:{level}, Groups.DBLevels) each
 // sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level}
@@ -567,7 +581,7 @@ func dbLevelRoles(in *Inputs, env, project string) []levelRole {
 // group grant. They do not depend on the DBA group. The role is the
 // project's wherever a domain declares it: in root's environment namespace
 // here, in a party's namespace by [configureVendors].
-func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(role string) []builder.Clause) []builder.Grant {
+func groupGrants(in *Inputs, env string, dbClient *builder.Clause, signs func(role string) []builder.Clause) []builder.Grant {
 	groups := &in.Groups
 	grants := []builder.Grant{{Name: groups.Name(env, groups.OpenBAO, groups.Writer), Access: builder.Access{builder.Write("")}}}
 
@@ -588,13 +602,13 @@ func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(rol
 	// The environment's client group and each project's DBA group sign the
 	// database client role only where they hold a policy at all; an estate
 	// that retired them has no such grant.
-	if group := groups.Name(env, groups.Database, groups.DatabaseClient); groups.Holds(group) {
-		grants = append(grants, builder.Grant{Name: group, Access: builder.Access{dbClient}})
+	if group := groups.Name(env, groups.Database, groups.DatabaseClient); dbClient != nil && groups.Holds(group) {
+		grants = append(grants, builder.Grant{Name: group, Access: builder.Access{*dbClient}})
 	}
 
 	for _, project := range projectsIn(in.Projects, env) {
-		if dba := groups.Name(env, project, groups.DBA); groups.Holds(dba) {
-			grants = append(grants, builder.Grant{Name: dba, Access: builder.Access{dbClient}})
+		if dba := groups.Name(env, project, groups.DBA); dbClient != nil && groups.Holds(dba) {
+			grants = append(grants, builder.Grant{Name: dba, Access: builder.Access{*dbClient}})
 		}
 
 		for _, level := range dbLevelRoles(in, env, project) {

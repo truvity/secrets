@@ -417,7 +417,10 @@ type (
 		Subject string `yaml:"subject"`
 		// DBClientRole is the private domain's credential role database
 		// clients sign with; RestoreRole the role the restore check issues
-		// from.
+		// from. Empty DBClientRole = no shared client role: no
+		// {env}:db:client grant, no project DBA grant, no shared role in
+		// Desired.DBRoles (a project's DBA group then signs nothing). A
+		// name that is set must be declared on the private domain.
 		DBClientRole string `yaml:"dbClientRole"`
 		// DBProjectRole is the prefix of the per-project, per-level
 		// credential roles: {DBProjectRole}-{project}-{level}, or

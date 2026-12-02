@@ -47,6 +47,14 @@ no project's own namespace (a project's namespace is reached by the project's
 deployer, approver and viewer groups, and by the installation's operators); its database client group and every
 project's DBA group sign on the private domain's `PKI.DBClientRole`.
 
+The client role is optional. An empty `PKI.DBClientRole` says the estate has none (its
+people hold per-project or per-customer database roles instead, see
+`PKI.DBProjectRole` and `ProjectCatalog`): the private domain need not declare it, and
+the estate grants no `{env}:db:client` group and no project DBA group a signing path, so
+the DBA groups sign nothing, and `Desired.DBRoles()` lists no shared client role. The
+level groups and everything else are unchanged. A name that is set must still be
+declared on the private domain: a typo fails the build, it does not opt out.
+
 A project's database level groups sign with `{PKI.DBProjectRole}-{project}-{level}` in
 the namespace of whichever domain declares that role: the environment's own for a
 domain in root, a party's `<vendor>/<env>` for a party's domain (ADR 0008's
