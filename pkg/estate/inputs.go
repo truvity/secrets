@@ -2,6 +2,8 @@ package estate
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/truvity/secrets/pkg/builder"
@@ -38,6 +40,15 @@ type (
 		// for a viewer. Whether that viewer reads anything is Groups.Holds'
 		// answer, not this list's.
 		ProjectViewers map[string][]string `yaml:"projectViewers,omitempty"`
+		// ProjectCatalog maps a project in Projects to its catalog row: the
+		// vendor, product and customer whose namespace's databases its
+		// people's database credentials open. A project with a row signs
+		// with {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}
+		// instead of {PKI.DBProjectRole}-{project}-{level}; one without keeps
+		// the latter. The key is the name the project has in Projects (the
+		// `thing` Groups.Name receives), so the people's groups are named
+		// as they are for any project. See [CatalogRow].
+		ProjectCatalog map[string]CatalogRow `yaml:"projectCatalog,omitempty"`
 		// ProjectNamespaces are the environments in which a project with
 		// secrets of its own (ProjectSecrets) gets a namespace of its own,
 		// below the environment's: migration proceeds per environment, and
@@ -101,6 +112,16 @@ type (
 		// OriginNames are every name the origin role may sign on this
 		// cluster: the edge's hosts, the only bound on that role.
 		OriginNames []string `yaml:"originNames,omitempty"`
+	}
+
+	// CatalogRow is the catalog row of one project's people scope: the three
+	// parts, from structured data and never read back out of a name, that
+	// make the per-customer database credential role
+	// {PKI.DBProjectRole}-{Vendor}-{Product}-{Customer}-{level}.
+	CatalogRow struct {
+		Vendor   string `yaml:"vendor"`
+		Product  string `yaml:"product"`
+		Customer string `yaml:"customer"`
 	}
 
 	// Runner is one CI runner login: a role pinned to the runner's
@@ -399,7 +420,9 @@ type (
 		// from.
 		DBClientRole string `yaml:"dbClientRole"`
 		// DBProjectRole is the prefix of the per-project, per-level
-		// credential roles: {DBProjectRole}-{project}-{level}. Empty = none.
+		// credential roles: {DBProjectRole}-{project}-{level}, or
+		// {DBProjectRole}-{vendor}-{product}-{customer}-{level} for a
+		// project with a catalog row (Inputs.ProjectCatalog). Empty = none.
 		DBProjectRole string `yaml:"dbProjectRole,omitempty"`
 		RestoreRole   string `yaml:"restoreRole"`
 		// LegacyRoleIssuers maps an environment to the issuer whose name its
@@ -411,6 +434,75 @@ type (
 		BootstrapSuffix string `yaml:"bootstrapSuffix"`
 	}
 )
+
+// validateCatalog holds Inputs.ProjectCatalog to its shape. A row has all
+// three parts, each one plain name part (no whitespace, "/" or ":"); it
+// names a project of Projects, which is where database roles are derived. And
+// no two projects derive the same role in one environment: the parts are
+// joined with "-", so vendor "a-b" with product "c" and vendor "a" with
+// product "b-c" would otherwise be one role, and a project without a row can
+// be named like another's row.
+func (in *Inputs) validateCatalog() error {
+	if len(in.ProjectCatalog) == 0 {
+		return nil
+	}
+
+	for _, project := range slices.Sorted(maps.Keys(in.ProjectCatalog)) {
+		row := in.ProjectCatalog[project]
+
+		if _, ok := in.Projects[project]; !ok {
+			return fmt.Errorf("estate: ProjectCatalog names %q, which is no project of Projects", project)
+		}
+
+		for _, part := range []struct{ name, value string }{{"vendor", row.Vendor}, {"product", row.Product}, {"customer", row.Customer}} {
+			if part.value == "" || strings.ContainsAny(part.value, " \t\r\n/:") {
+				return fmt.Errorf("estate: ProjectCatalog %q: the %s %q is not one plain name part", project, part.name, part.value)
+			}
+		}
+	}
+
+	if in.PKI.DBProjectRole == "" {
+		return nil
+	}
+
+	environments := map[string]bool{}
+
+	for _, projectEnvs := range in.Projects {
+		for _, env := range projectEnvs {
+			environments[env] = true
+		}
+	}
+
+	for _, env := range slices.Sorted(maps.Keys(environments)) {
+		owner := map[string]string{}
+
+		for _, project := range projectsIn(in.Projects, env) {
+			for _, level := range in.Groups.DBLevels {
+				role := in.dbRoleName(project, level)
+				if other, ok := owner[role]; ok && other != project {
+					return fmt.Errorf("estate: %s: projects %q and %q both derive the database role %q", env, other, project, role)
+				}
+
+				owner[role] = project
+			}
+		}
+	}
+
+	return nil
+}
+
+// dbRoleName is the credential role a project's level group signs with:
+// {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level} from the
+// project's catalog row, {PKI.DBProjectRole}-{project}-{level} without one.
+// It is derived from the structured row alone; no name is ever split or
+// matched by prefix, suffix or substring.
+func (in *Inputs) dbRoleName(project, level string) string {
+	if row, ok := in.ProjectCatalog[project]; ok {
+		return in.PKI.DBProjectRole + "-" + row.Vendor + "-" + row.Product + "-" + row.Customer + "-" + level
+	}
+
+	return in.PKI.DBProjectRole + "-" + project + "-" + level
+}
 
 // Where an identity domain's per-environment value ({zone}, its SPIFFE trust
 // domain) comes from.

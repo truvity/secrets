@@ -39,7 +39,7 @@ Each `Cluster` is one namespace, named after the cluster:
 | `Cluster.Workers` | the host-signing workers: an SSH host CA with their host role, the CI SSH role in place of the placeholder user role, and the workers' own login that signs on it |
 | `Writers`, `Exporters`, `Service`, `CrossReads` | the management cluster's workloads in this namespace, on `Names.WriterMount` (declared only if someone logs in on it): writers push whole prefixes, exporters write data alone, the service keeps and exports its own root, and the store reads one key across |
 | `HostFleets` | an AWS IAM auth mount (once per environment) with each fleet's login bound to its instance role, a host role allowing its one domain, and the policy joining them |
-| `Projects`, `ProjectSecrets`, `ProjectViewers` | grants for each project's deployer and approver groups (write) and viewer group (read), each admitted only if `Groups.Holds` says so; project namespaces where `ProjectNamespaces` names the environment |
+| `Projects`, `ProjectSecrets`, `ProjectViewers`, `ProjectCatalog` | grants for each project's deployer and approver groups (write) and viewer group (read), each admitted only if `Groups.Holds` says so; project namespaces where `ProjectNamespaces` names the environment |
 | `CISecrets` | in the management namespace only: one read-only policy per path, refusing a path a writer, exporter, the service or the restore canary owns |
 
 The environment's writer group reaches the environment's shared KV mount and
@@ -58,6 +58,35 @@ it. `Desired.DBRoles()` lists each role with the namespace and mount it signs in
 the login namespace, mount and role its holder authenticates through
 (`DBRole.SignPath()` is `<mount>/sign/<role>`); `IssuerView.Mount` and
 `IssuerView.Namespace` give the same for a cluster issuer.
+
+A project whose people scope is one catalog row (a vendor, a product and a
+customer: one customer namespace's databases) says so in `ProjectCatalog`
+(YAML `projectCatalog`), keyed by the project's name in `Projects`:
+
+```yaml
+projects:
+  shop-generic: [alpha]
+projectCatalog:
+  shop-generic: {vendor: acme, product: shop, customer: generic}
+```
+
+Its level groups then sign with
+`{PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}` (for example
+`db-acme-shop-generic-admin`) in place of `{PKI.DBProjectRole}-{project}-{level}`.
+The name is joined from the row's three parts; nothing is ever split, or
+matched by prefix, suffix or substring, so a project whose product or
+customer contains another's (`shop` and `shop-admin`, `a` and `a-b`) gets only
+its own roles. The group is named as for any project, `Groups.Name(env,
+project, level)` with the key of `Projects`, which is where an estate spells a
+catalog row's own groups. The grant is the same everywhere a role is looked
+for: in the environment's namespace (`groupGrants`), in a party's `<vendor>/<env>`
+(`vendorRoster`), and in `Desired.DBRoles()`, and it is emitted only where a
+domain of that namespace declares exactly that role name. A project with no
+row keeps the old name, unchanged. `Build` refuses a row with an empty part or
+one containing whitespace, `/` or `:`, a row for a project not in `Projects`,
+and two projects that derive one role in an environment (parts joined with `-`
+can be ambiguous: vendor `a-b` with product `c` and vendor `a` with product
+`b-c`; a project with no row can also be named like another's derived name).
 
 ## Root
 
