@@ -42,6 +42,12 @@ type (
 		// /openbao/userconfig/<name>, so Listener.TLSCertFile and
 		// Listener.TLSKeyFile must be under that directory. Required.
 		TLSSecretName string
+		// ExtraTLSSecretNames are the Secrets of Config.ExtraListeners'
+		// certificates. The chart mounts each at
+		// /openbao/userconfig/<name>, so every extra listener's
+		// TLSCertFile and TLSKeyFile must be under one of them (or under
+		// TLSSecretName's). Empty: none.
+		ExtraTLSSecretNames []string
 		// Endpoint is the one name the serving certificate carries and the
 		// in-pod CLI verifies (BAO_TLS_SERVER_NAME), instead of the loopback
 		// address it dials. Required.
@@ -146,6 +152,11 @@ func (c *Config) ServerValues(opts ServerValuesOptions) (map[string]any, error) 
 		return nil, err
 	}
 
+	extraVolumes, extraPorts, extraCertificates, err := c.extraListenerWiring(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	server, _ := values["server"].(map[string]any)
 	ha, _ := server["ha"].(map[string]any)
 	raft, _ := ha["raft"].(map[string]any)
@@ -191,7 +202,7 @@ func (c *Config) ServerValues(opts ServerValuesOptions) (map[string]any, error) 
 	server["serviceAccount"] = map[string]any{"create": true, "name": sa}
 	server["podManagementPolicy"] = "Parallel"
 	server["extraEnvironmentVars"] = env
-	server["extraVolumes"] = []any{map[string]any{"type": "secret", "name": opts.TLSSecretName}}
+	server["extraVolumes"] = append([]any{map[string]any{"type": "secret", "name": opts.TLSSecretName}}, extraVolumes...)
 	server["statefulSet"] = map[string]any{"securityContext": map[string]any{"container": restrictedContainerSecurityContext()}}
 
 	if c.Telemetry != nil && c.Telemetry.MetricsAddress != "" {
@@ -201,6 +212,11 @@ func (c *Config) ServerValues(opts ServerValuesOptions) (map[string]any, error) 
 		}
 
 		server["extraPorts"] = []any{map[string]any{"containerPort": port, "name": "metrics", "protocol": "TCP"}}
+	}
+
+	if len(extraPorts) > 0 {
+		ports, _ := server["extraPorts"].([]any)
+		server["extraPorts"] = append(ports, extraPorts...)
 	}
 
 	if opts.TLSReload != nil {
@@ -220,6 +236,10 @@ func (c *Config) ServerValues(opts ServerValuesOptions) (map[string]any, error) 
 
 		if tr.PluginVolume == "" {
 			tr.PluginVolume = opts.PluginVolumeName
+		}
+
+		if tr.ExtraCertificates == nil {
+			tr.ExtraCertificates = extraCertificates
 		}
 
 		// The sidecar needs no privilege and no capability; without a

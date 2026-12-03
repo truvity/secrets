@@ -525,6 +525,35 @@ Otherwise copy the container from `ops.tlsReloadContainer` in
 `charts/openbao-ops/templates/_helpers.tpl` into `server.extraContainers`,
 with the `tlsReload` values filled in.
 
+## A second name on its own certificate
+
+A server's clients sometimes have to move from one name to another whose
+certificate a different issuer signs, so one certificate cannot carry both.
+`Config.ExtraListeners` adds an API listener per extra name, each serving
+its own certificate from its own Secret, for the time the clients move:
+
+```go
+cfg.ExtraListeners = []serverpreset.ExtraListener{{
+    Address:     "[::]:8210",
+    TLSCertFile: "/openbao/userconfig/openbao-tls-next/tls.crt",
+    TLSKeyFile:  "/openbao/userconfig/openbao-tls-next/tls.key",
+}}
+opts.ExtraTLSSecretNames = []string{"openbao-tls-next"}
+```
+
+An extra listener has no `cluster_address`: Raft stays on the API
+listener and keeps verifying the API listener's name. It has no telemetry
+block and no `x_forwarded_for_*` settings either (`WithForwardedFor`
+edits the API listener only). `ServerValues` mounts each Secret, declares
+the port as `api-<port>` and has the tls-reload sidecar watch every
+listener's certificate: a renewal of any of them signals the server, which
+reloads them all. The chart's `ui` Service still targets the API listener
+only, so the install routes to an extra port with a Service of its own.
+Without extra listeners the rendered values are unchanged.
+
+Adding or removing one is a configuration change: roll the pods as
+[Rolling a configuration change](#rolling-a-configuration-change) says.
+
 ## Before the first sync: bootstrapping the Secret
 
 `extraVolumes` above names one Secret, `openbao-tls`, that this
