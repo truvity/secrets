@@ -22,6 +22,12 @@ type TLSReloadOptions struct {
 	// CertificateVolume is the volume that carries CertificateFile; it is
 	// mounted read-only at the file's directory.
 	CertificateVolume string
+	// ExtraCertificates are further serving certificates the sidecar
+	// watches beside CertificateFile (Config.ExtraListeners'), each
+	// mounted read-only at its file's directory. A change to any of them
+	// signals the server, which reloads every listener's certificate.
+	// [Config.ServerValues] fills it from Config.ExtraListeners when nil.
+	ExtraCertificates []TLSReloadCertificate
 	// PluginVolume is the plugin directory's volume (the one
 	// PluginVolume/PluginVolumeMount name), mounted read-only.
 	PluginVolume string
@@ -57,6 +63,13 @@ type TLSReloadOptions struct {
 	SecurityContext map[string]any
 }
 
+// TLSReloadCertificate is one further certificate a tls-reload sidecar
+// watches: the file as the pod mounts it, and the volume that carries it.
+type TLSReloadCertificate struct {
+	File   string
+	Volume string
+}
+
 // TLSReloadSidecarContainer is the one sidecar that does both jobs a
 // server pod's signalling sidecar has: it retries the declarative plugin
 // download (the same health-gated SIGHUP loop as [Config.RetrySidecarContainer],
@@ -90,6 +103,24 @@ func (c *Config) TLSReloadSidecarContainer(opts TLSReloadOptions) (map[string]an
 
 	if !strings.HasPrefix(opts.CertificateFile, "/") {
 		return nil, fmt.Errorf("TLSReloadSidecarContainer: CertificateFile %q must be an absolute path", opts.CertificateFile)
+	}
+
+	watched := []string{opts.CertificateFile}
+	mounts := []any{map[string]any{"name": opts.CertificateVolume, "mountPath": path.Dir(opts.CertificateFile), "readOnly": true}}
+	dirs := map[string]bool{path.Dir(opts.CertificateFile): true}
+
+	for i, extra := range opts.ExtraCertificates {
+		if strings.TrimSpace(extra.Volume) == "" || !strings.HasPrefix(extra.File, "/") || strings.ContainsAny(extra.File, " \t\n'\"$`\\") {
+			return nil, fmt.Errorf("TLSReloadSidecarContainer: ExtraCertificates[%d] needs a Volume and an absolute File without spaces or shell characters (%q on %q)",
+				i, extra.File, extra.Volume)
+		}
+
+		watched = append(watched, extra.File)
+
+		if dir := path.Dir(extra.File); !dirs[dir] {
+			dirs[dir] = true
+			mounts = append(mounts, map[string]any{"name": extra.Volume, "mountPath": dir, "readOnly": true})
+		}
 	}
 
 	dir := opts.PluginDirectory
@@ -133,9 +164,10 @@ func (c *Config) TLSReloadSidecarContainer(opts TLSReloadOptions) (map[string]an
 		"@ATTEMPTS@", itoa(ro.attempts()),
 		"@INTERVAL@", itoa(ro.intervalSeconds()),
 		"@PREFIX@", opts.PluginVolume,
-		"@CRT@", opts.CertificateFile,
+		"@CRTSET@", crtSet(watched),
+		"@CKSUM@", cksumOf(watched),
 		"@WATCH@", itoa(watch),
-		"@CRTNAME@", path.Base(path.Dir(opts.CertificateFile)),
+		"@CRTNAME@", crtName(watched),
 	).Replace(tlsReloadScript)
 
 	name := opts.Name
@@ -148,10 +180,9 @@ func (c *Config) TLSReloadSidecarContainer(opts TLSReloadOptions) (map[string]an
 		"image":   opts.Image,
 		"command": []any{"/bin/sh", "-c"},
 		"args":    []any{script},
-		"volumeMounts": []any{
-			map[string]any{"name": opts.CertificateVolume, "mountPath": path.Dir(opts.CertificateFile), "readOnly": true},
+		"volumeMounts": append(mounts,
 			map[string]any{"name": opts.PluginVolume, "mountPath": dir, "readOnly": true},
-		},
+		),
 	}
 
 	if opts.Resources != nil {
@@ -166,6 +197,40 @@ func (c *Config) TLSReloadSidecarContainer(opts TLSReloadOptions) (map[string]an
 }
 
 const defaultWatchIntervalSeconds = 60
+
+// crtSet, cksumOf and crtName render the watched certificates into the
+// script. With one certificate they render exactly what the sidecar always
+// did (crt=<file>, cksum "$crt", the file's directory name), so a server
+// without extra listeners keeps a byte-identical pod template.
+func crtSet(files []string) string {
+	if len(files) == 1 {
+		return "crt=" + files[0]
+	}
+
+	return "crt='" + strings.Join(files, " ") + "'"
+}
+
+func cksumOf(files []string) string {
+	if len(files) == 1 {
+		return `cksum "$crt"`
+	}
+
+	// Unquoted on purpose: $crt holds several paths, none with a space.
+	return `cksum $crt`
+}
+
+func crtName(files []string) string {
+	if len(files) == 1 {
+		return path.Base(path.Dir(files[0]))
+	}
+
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, path.Base(path.Dir(f)))
+	}
+
+	return "a certificate (" + strings.Join(names, ", ") + ")"
+}
 
 // humanSeconds spells a whole number of minutes as minutes.
 func humanSeconds(n int) string {
@@ -211,10 +276,10 @@ else
   echo "@PREFIX@: giving up after @ATTEMPTS@ attempts, $plugin still not present -- the ordinary TLS-watch loop below will still reload bao on the next certificate change"
 fi
 
-crt=@CRT@
-last=$(cksum "$crt")
+@CRTSET@
+last=$(@CKSUM@)
 while sleep @WATCH@; do
-  cur=$(cksum "$crt") || continue
+  cur=$(@CKSUM@) || continue
   [ "$cur" = "$last" ] && continue
   for p in /proc/[0-9]*; do
     cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue

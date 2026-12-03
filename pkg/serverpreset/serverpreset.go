@@ -249,6 +249,14 @@ type (
 		TLSKeyFile     string
 	}
 
+	// ExtraListener is an API listener beside [Listener] that serves its
+	// own certificate. See Config.ExtraListeners.
+	ExtraListener struct {
+		Address     string // e.g. "[::]:8210"
+		TLSCertFile string
+		TLSKeyFile  string
+	}
+
 	// Telemetry is what makes the server's metrics scrapeable: the
 	// top-level `telemetry` stanza that keeps Prometheus-format metrics,
 	// and a SECOND listener that serves /v1/sys/metrics and nothing else,
@@ -336,7 +344,16 @@ type (
 		// stanza (an install that unseals by hand).
 		Seal     Seal
 		Listener Listener
-		Raft     Raft
+		// ExtraListeners are further API listeners, each with a
+		// certificate of its own: a second name a server answers on while
+		// its clients move from one name to another, when the two names
+		// cannot share one certificate (different issuers). Each renders
+		// a `listener "tcp"` with no cluster_address (Raft stays on
+		// Listener's), no telemetry block and no x_forwarded_for_*
+		// settings ([WithForwardedFor] edits Listener's stanza only).
+		// Empty: none.
+		ExtraListeners []ExtraListener
+		Raft           Raft
 		// Telemetry, when set, renders the `telemetry` stanza (with
 		// disable_hostname, so a series is named by its pod label and not
 		// by a hostname prefix) and, with MetricsAddress, the metrics
@@ -532,6 +549,10 @@ func (c *Config) Validate() error {
 		if m := c.Telemetry.MetricsAddress; m != "" && (m == c.Listener.Address || m == c.Listener.ClusterAddress) {
 			return fmt.Errorf("telemetry: MetricsAddress %q is the API or cluster listener's address — the metrics listener needs a port of its own", m)
 		}
+	}
+
+	if err := c.validateExtraListeners(); err != nil {
+		return err
 	}
 
 	names := map[string]bool{}
@@ -1026,6 +1047,7 @@ func (c *Config) HCL() (string, error) {
 	}
 
 	b.WriteString(c.ListenerHCL())
+	b.WriteString(c.ExtraListenersHCL())
 	b.WriteString(c.MetricsListenerHCL())
 
 	telemetry, err := c.TelemetryHCL()

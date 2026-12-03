@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Added
+
+- **`pkg/serverpreset`: extra API listeners, each with its own certificate.** `Config.ExtraListeners` renders one more `listener "tcp"` per entry (address, certificate and key only: no `cluster_address`, no telemetry, no `x_forwarded_for_*`), after the API listener. It is for a second name whose certificate another issuer signs, while clients move from one name to the other. `ServerValuesOptions.ExtraTLSSecretNames` mounts their Secrets, each extra port is declared as `api-<port>`, and the tls-reload sidecar watches every listener's certificate (`TLSReloadOptions.ExtraCertificates`, filled from the extra listeners when nil). Refused: an extra listener on the API, cluster, metrics or another extra listener's port, one without a certificate or key, one whose files are under no mounted Secret, and a Secret no extra listener serves from. A Config without extra listeners renders byte-identical HCL, values and sidecar.
+
 ## v0.60.0
 
 ### Added
