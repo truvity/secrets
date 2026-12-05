@@ -413,6 +413,7 @@
               "type": "string",
               "minLength": 1
             },
+            "tlsServerName": { "type": "string" },
             "interval": {
               "type": "string",
               "minLength": 1

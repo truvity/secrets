@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## v0.62.0
+
+### Added
+
+- **`serverMetrics.podMonitor.tlsServerName`: the TLS server name the metrics scrape verifies.** It defaults to `server.tlsServerName`, the name the ops jobs dial, so every render stays as it was. Set it when the metrics listener's certificate carries another name than the jobs dial, which is how the jobs move to a new name before the server's API and metrics certificate does: the scrape keeps verifying the name the listener serves, while the jobs verify the new one. An unset value renders byte-identical to v0.61.0.
+
 ## v0.61.0
 
 ### Added
