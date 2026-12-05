@@ -919,6 +919,35 @@ serverMetrics:
     # dial). Set it when the metrics listener's certificate carries another
     # name than the one the jobs dial, e.g. while clients move to a new name.
     tlsServerName: ""
+    # A SECOND scrape for the time the metrics listener's certificate (or the
+    # name it carries) is moving. The server StatefulSet is OnDelete, so its
+    # pods restart one at a time: for a while some serve the old certificate
+    # and some the new one, and one scrape verifying one name fails on half of
+    # them (the active node can drop out of sight, and OpenBAONoActiveNode
+    # pages). Enabled, the chart renders a second PodMonitor next to the
+    # first, identical but for its name, the server name it verifies and the
+    # CA it reads, and the alerts read both jobs: a pod is "down" only when
+    # neither scrape reaches it, and a pod both reach counts once. Point the
+    # main scrape (podMonitor.tlsServerName, server.tlsSecretName) at one
+    # certificate and this one at the other, then turn it off again once every
+    # pod has restarted. The rendering fails if it is enabled without a server
+    # name and a CA Secret, or if it verifies the name the main scrape does.
+    transition:
+      enabled: false
+      # The PodMonitor's name, and so its job label (<namespace>/<name>; the
+      # main scrape's is <namespace>/<podMonitor.name>). Empty:
+      # <podMonitor.name>-transition. It must differ from podMonitor.name.
+      name: ""
+      # The TLS server name this scrape verifies. Required when enabled; it
+      # must differ from the name the main scrape verifies
+      # (podMonitor.tlsServerName, else server.tlsServerName).
+      tlsServerName: ""
+      # The Secret (in the PodMonitor's namespace) and the key in it holding
+      # the CA this scrape verifies against. Required when enabled; the old
+      # and the new certificate may chain to different roots. The main scrape
+      # keeps reading server.tlsSecretName and server.caKey.
+      caSecretName: ""
+      caKey: ca.crt
     interval: 30s
     scrapeTimeout: 10s
 

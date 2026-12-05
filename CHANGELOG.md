@@ -5,6 +5,13 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## v0.63.0
+
+### Added
+
+- **`serverMetrics.podMonitor.transition`: an optional second scrape for a listener certificate move.** The server StatefulSet is `OnDelete`, so when the metrics listener's certificate or name moves the pods restart one at a time, and for a while some serve the old certificate and some the new one: one scrape verifying one name fails on half of them, the active node drops out of sight and `OpenBAONoActiveNode` pages. With `transition.enabled`, the chart renders a second `PodMonitor` (`transition.name`, default `<podMonitor.name>-transition`, so the job `<namespace>/<podMonitor.name>-transition` next to `<namespace>/<podMonitor.name>`) identical to the first but for the server name it verifies (`transition.tlsServerName`) and the CA it reads (`transition.caSecretName`, key `transition.caKey`, default `ca.crt`; the old and the new certificate may chain to different roots). Every pod passes exactly one of the two. Rendering fails when it is enabled without a server name or a CA Secret, when its server name is the one the main scrape verifies, when its name is the main scrape's, or when `podMonitor.enabled` is off. Turn it off once every pod has restarted. Off by default: nothing renders differently.
+- **The server alerts read both jobs while the transition scrape is on.** `OpenBAOMetricsDown` fires only for a pod neither job can scrape (the job matcher covers both names), and every rule reads the pod, not the series, with `max without (job)`: a pod both jobs reach counts once, so `OpenBAORaftUnhealthy`'s voter count is not doubled and a sealed pod is one alert. Thresholds, `for` and severities are unchanged; with the transition off the expressions render byte-identical to v0.62.0.
+
 ## v0.62.0
 
 ### Added
