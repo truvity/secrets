@@ -471,6 +471,23 @@ log failures, p99 request latency, a scrape target down, and no metrics at all.
 A stale or failed backup is not among them: `snapshotAge` and `jobSuccess`
 already alert on it from the store itself.
 
+While the metrics listener's certificate or name moves, the StatefulSet (which
+is `OnDelete`) restarts one pod at a time, and until the last one has, some pods
+serve the old certificate and some the new one. One scrape verifies one name
+and one CA, so it fails on half the pods: the active node can drop out of sight
+and `OpenBAONoActiveNode` pages. Set
+`serverMetrics.podMonitor.transition.enabled` for the duration of the move,
+with `tlsServerName` and `caSecretName` of the certificate the main scrape does
+not verify (the main scrape keeps `server.tlsSecretName` and
+`podMonitor.tlsServerName`, or `server.tlsServerName`). The chart then renders a
+second `PodMonitor`, named `<podMonitor.name>-transition` unless
+`transition.name` says otherwise, and so a second job; every pod is scrapable by
+exactly one of the two. The alerts read both: `OpenBAOMetricsDown` fires for a
+pod neither job can scrape, and the other rules take each pod once (`max
+without (job)`), so a pod both jobs reach is not counted twice. Turn it off
+again once every pod has restarted; rendering fails if it is enabled without a
+server name or a CA Secret, or with the name the main scrape verifies.
+
 A gauge the server stops updating is still exposed until
 `prometheus_retention_time` passes. Autopilot's gauges are set only by the
 active node and a follower's applied-index delta only by a follower, so after a

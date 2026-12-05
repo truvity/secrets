@@ -1,0 +1,12 @@
+# The transition scrape must verify another name than the main one (here
+# server.tlsServerName, which the main scrape falls back to), or it fails on
+# the same pods and no pod is scrapable by exactly one of the two.
+server:
+  tlsServerName: openbao.example.internal
+serverMetrics:
+  enabled: true
+  podMonitor:
+    transition:
+      enabled: true
+      tlsServerName: openbao.example.internal
+      caSecretName: openbao-old-tls

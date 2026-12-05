@@ -1,0 +1,10 @@
+# Two PodMonitors of one name are one object.
+serverMetrics:
+  enabled: true
+  podMonitor:
+    name: openbao-server
+    transition:
+      enabled: true
+      name: openbao-server
+      tlsServerName: openbao-old.example.internal
+      caSecretName: openbao-old-tls

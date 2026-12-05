@@ -5,11 +5,41 @@
 {{- if or (eq (int $m.port) (int $.Values.server.apiPort)) (eq (int $m.port) (int $.Values.server.clusterPort)) }}
 {{- fail "serverMetrics.port must differ from server.apiPort and server.clusterPort — the metrics listener is a port of its own, so the scraper can be admitted to it and to nothing else" }}
 {{- end }}
+{{- if and (not $pm.enabled) (($pm.transition | default dict).enabled) }}
+{{- fail "serverMetrics.podMonitor.transition.enabled needs serverMetrics.podMonitor.enabled — the transition scrape is a second PodMonitor next to the main one" }}
+{{- end }}
 {{- if $pm.enabled }}
 {{- if not $.Values.server.tlsSecretName }}
 {{- fail "serverMetrics.podMonitor needs server.tlsSecretName — the scrape verifies the listener's certificate against the CA in that Secret, and the chart will not turn verification off" }}
 {{- end }}
----
+{{- /* The scrapes: the main one, and, while the listener's certificate or
+       name is moving, a transition one (serverMetrics.podMonitor.transition).
+       The StatefulSet rolls one pod at a time, so for a while some pods serve
+       the old certificate and some the new one; no single name and CA verify
+       both. The transition scrape is a second PodMonitor, identical but for
+       its name (so its job label, <namespace>/<name>, differs), the server
+       name it verifies and the Secret its CA comes from: every pod passes
+       exactly one of the two, and the alerts read both jobs
+       (server-alerts.yaml). */}}
+{{- $serverName := $pm.tlsServerName | default $.Values.server.tlsServerName }}
+{{- $scrapes := list (dict "name" $pm.name "serverName" $serverName "caSecret" $.Values.server.tlsSecretName "caKey" $.Values.server.caKey) }}
+{{- $t := $pm.transition | default dict }}
+{{- if $t.enabled }}
+{{- $tName := $t.name | default (printf "%s-transition" $pm.name) }}
+{{- if eq $tName $pm.name }}
+{{- fail (printf "serverMetrics.podMonitor.transition.name %q is the main scrape's name — two PodMonitors of one name are one object, so the transition scrape would replace the main one" $tName) }}
+{{- end }}
+{{- if not $t.tlsServerName }}
+{{- fail "serverMetrics.podMonitor.transition needs transition.tlsServerName — the name the transition scrape verifies, the one the not-yet-restarted (or the already-restarted) pods' certificate carries" }}
+{{- end }}
+{{- if not $t.caSecretName }}
+{{- fail "serverMetrics.podMonitor.transition needs transition.caSecretName — the Secret holding the CA the transition scrape verifies against; the chart will not turn verification off" }}
+{{- end }}
+{{- if eq $t.tlsServerName $serverName }}
+{{- fail (printf "serverMetrics.podMonitor.transition.tlsServerName %q is the name the main scrape already verifies — the transition scrape would fail on the same pods, so no pod would be scrapable by exactly one of the two" $t.tlsServerName) }}
+{{- end }}
+{{- $scrapes = append $scrapes (dict "name" $tName "serverName" $t.tlsServerName "caSecret" $t.caSecretName "caKey" ($t.caKey | default "ca.crt")) }}
+{{- end }}
 {{- /* The server's own metrics, scraped from the metrics listener: a second
        listener on serverMetrics.port that serves /v1/sys/metrics and
        nothing else, without a token (metrics_only and
@@ -21,13 +51,15 @@
        operator and VictoriaMetrics' (which converts it). A converted
        object is NOT updated when this one changes on some operator
        versions: delete the converted VMPodScrape after editing. */}}
+{{- range $sc := $scrapes }}
+---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
-  name: {{ $pm.name }}
+  name: {{ $sc.name }}
   namespace: {{ $pm.namespace | default $ns }}
   labels:
-    {{- include "ops.labels" $pm.name | nindent 4 }}
+    {{- include "ops.labels" $sc.name | nindent 4 }}
     {{- with $pm.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -54,11 +86,11 @@ spec:
       tlsConfig:
         ca:
           secret:
-            name: {{ $.Values.server.tlsSecretName }}
-            key: {{ $.Values.server.caKey }}
-        {{- $serverName := $pm.tlsServerName | default $.Values.server.tlsServerName }}
-        {{- with $serverName }}
+            name: {{ $sc.caSecret }}
+            key: {{ $sc.caKey }}
+        {{- with $sc.serverName }}
         serverName: {{ . }}
         {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

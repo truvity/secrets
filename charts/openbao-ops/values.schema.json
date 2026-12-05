@@ -414,6 +414,17 @@
               "minLength": 1
             },
             "tlsServerName": { "type": "string" },
+            "transition": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "name": { "type": "string" },
+                "tlsServerName": { "type": "string" },
+                "caSecretName": { "type": "string" },
+                "caKey": { "type": "string", "minLength": 1 }
+              }
+            },
             "interval": {
               "type": "string",
               "minLength": 1
