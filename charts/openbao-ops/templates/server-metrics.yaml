@@ -56,7 +56,8 @@ spec:
           secret:
             name: {{ $.Values.server.tlsSecretName }}
             key: {{ $.Values.server.caKey }}
-        {{- with $.Values.server.tlsServerName }}
+        {{- $serverName := $pm.tlsServerName | default $.Values.server.tlsServerName }}
+        {{- with $serverName }}
         serverName: {{ . }}
         {{- end }}
 {{- end }}

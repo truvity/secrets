@@ -914,6 +914,11 @@ serverMetrics:
     # The NAME of the container port the metrics listener is on (serverMetrics.
     # port). The server pods must declare a container port of this name.
     port: metrics
+    # The TLS server name the scrape verifies the metrics listener's
+    # certificate against. Empty: server.tlsServerName (the name the ops jobs
+    # dial). Set it when the metrics listener's certificate carries another
+    # name than the one the jobs dial, e.g. while clients move to a new name.
+    tlsServerName: ""
     interval: 30s
     scrapeTimeout: 10s
 
