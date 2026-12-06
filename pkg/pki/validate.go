@@ -535,7 +535,7 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 		return err
 	}
 
-	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, global, leafDefault, leafMaximum)
+	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, d.Environments, global, leafDefault, leafMaximum)
 }
 
 // externalPathLen stands for the path length of an external root, which
@@ -1571,8 +1571,13 @@ func (p Placement) validate(path string) error {
 // validateCredentialRoles checks the roles that sign a caller's own CSR:
 // each names the mount its subject is read from, is usable, is short and
 // never renewed, and does not share a name with a leaf role (they sit on the
-// same mount).
-func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []LeafRole, global Global, leafDefault, leafMaximum time.Duration) error {
+// same mount). A role that lists environments lists at least one, each once
+// and each one the domain reaches (domainEnvironments, when the domain lists
+// any; the estate's own are known only to the derivation, which checks them).
+func validateCredentialRoles(
+	path string, roles []CredentialRole, leafRoles []LeafRole, domainEnvironments []string,
+	global Global, leafDefault, leafMaximum time.Duration,
+) error {
 	seen := map[string]struct{}{}
 
 	for i := range leafRoles {
@@ -1601,6 +1606,10 @@ func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []Le
 			return fmt.Errorf("pki: %s.usage must allow server or client use", rolePath)
 		}
 
+		if err := validateCredentialRoleEnvironments(rolePath, role.Environments, domainEnvironments); err != nil {
+			return err
+		}
+
 		for _, validation := range role.CNValidations {
 			if validation != model.CNValidationEmail && validation != model.CNValidationHostname {
 				return fmt.Errorf("pki: %s.cnValidations %q is not one of %s, %s", rolePath, validation, model.CNValidationEmail, model.CNValidationHostname)
@@ -1621,6 +1630,31 @@ func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []Le
 
 		if err := role.Lifetimes.validate(rolePath+".lifetimes", leafDefault, leafMaximum); err != nil {
 			return err
+		}
+	}
+
+	return nil
+}
+
+// validateCredentialRoleEnvironments checks a credential role's environments
+// list: left out, every environment of the domain; stated, at least one,
+// bare, each once, and each among the domain's own when it lists any.
+func validateCredentialRoleEnvironments(rolePath string, environments, domainEnvironments []string) error {
+	if environments != nil && len(environments) == 0 {
+		return fmt.Errorf("pki: %s.environments is empty: leave it out to reach every environment of the domain, or name at least one", rolePath)
+	}
+
+	if _, err := validateEnvironments(rolePath, environments); err != nil {
+		return err
+	}
+
+	if len(domainEnvironments) == 0 {
+		return nil
+	}
+
+	for i, environment := range environments {
+		if !slices.Contains(domainEnvironments, environment) {
+			return fmt.Errorf("pki: %s.environments[%d] %q is not an environment of the domain %v", rolePath, i, environment, domainEnvironments)
 		}
 	}
 

@@ -204,6 +204,10 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 		return nil, err
 	}
 
+	if err := c.credentialRoleEnvironmentsKnown(environments); err != nil {
+		return nil, err
+	}
+
 	pending, err := c.pendingDomains(options.PendingDomains, options.ImportedDomains)
 	if err != nil {
 		return nil, err
@@ -726,6 +730,9 @@ func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, organization stri
 
 	for i := range domain.CredentialRoles {
 		authored := &domain.CredentialRoles[i]
+		if !authored.Reaches(environment.Name) {
+			continue
+		}
 
 		credentials = append(credentials, model.CredentialRole{
 			Name:          authored.Name,
@@ -760,6 +767,35 @@ func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, organization stri
 		mountDescription: describe(domain.Placement.IssuingMountDescription, defaultIssuingMountDescription,
 			commonName, domain.Name, environment.Name),
 	}, nil
+}
+
+// credentialRoleEnvironmentsKnown refuses a credential role that names an
+// environment the estate does not have. Validation cannot: a domain that
+// lists no environments reaches every one the estate passes in, which only
+// the derivation knows. Without this a misspelled name would derive the
+// role nowhere, silently.
+func (c *Contract) credentialRoleEnvironmentsKnown(environments []Environment) error {
+	known := make(map[string]struct{}, len(environments))
+	for i := range environments {
+		known[environments[i].Name] = struct{}{}
+	}
+
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+
+		for j := range domain.CredentialRoles {
+			role := &domain.CredentialRoles[j]
+
+			for _, environment := range role.Environments {
+				if _, ok := known[environment]; !ok {
+					return fmt.Errorf("pki: trustDomains.dns[%s].credentialRoles[%d].environments names %q, which is no environment of the estate",
+						domain.Name, j, environment)
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 func (c *Contract) uriIssuingAuthority(domain *URITrustDomain, generation *RootGeneration, environment *Environment) (Authority, error) {
