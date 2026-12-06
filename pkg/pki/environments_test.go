@@ -641,3 +641,141 @@ func TestPendingDomainBelowAnotherGenerationIsRefused(t *testing.T) {
 	wantDeriveError(t, contract, estateEnvironments(), DeriveOptions{PendingDomains: []string{"vendor-a"}},
 		`trust domain vendor-a is declared below root generation "example-root-2027-01"`)
 }
+
+// credentialRoleNames is the names of the credential roles an authority
+// derives.
+func credentialRoleNames(authority Authority) []string {
+	names := make([]string, 0, len(authority.CredentialRoles))
+	for i := range authority.CredentialRoles {
+		names = append(names, authority.CredentialRoles[i].Name)
+	}
+
+	return names
+}
+
+// withDevelOnlyCredentialRole is the estate contract whose private domain
+// has a further credential role, db-devel, with the given environments list.
+func withDevelOnlyCredentialRole(t *testing.T, environments []string) *Contract {
+	t.Helper()
+
+	contract, err := Load("testdata/contract-estate.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	private := contract.DNSTrustDomain("private")
+	role := private.CredentialRoles[0]
+	role.Name = "db-devel"
+	role.Environments = environments
+	private.CredentialRoles = append(private.CredentialRoles, role)
+
+	return contract
+}
+
+// A credential role that lists no environments is derived for every
+// environment of its domain, as before the list existed.
+func TestCredentialRoleWithNoEnvironmentsReachesEvery(t *testing.T) {
+	contract, err := Load("testdata/contract-estate.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if contract.DNSTrustDomain("private").CredentialRoles[0].Environments != nil {
+		t.Fatal("the estate fixture's credential role lists environments: it no longer proves the unchanged case")
+	}
+
+	derivation, err := contract.Derive(estateEnvironments())
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+
+	issuing := issuingByKey(derivation)
+	for _, environment := range []string{"dev", "prod"} {
+		if got := credentialRoleNames(issuing[issuingKey{environment, "private"}]); !slices.Equal(got, []string{"db-client"}) {
+			t.Errorf("%s private credential roles = %v, want [db-client]", environment, got)
+		}
+	}
+}
+
+// A credential role that lists environments is derived for those and no
+// other; its siblings are untouched.
+func TestCredentialRoleReachesOnlyItsEnvironments(t *testing.T) {
+	contract := withDevelOnlyCredentialRole(t, []string{"dev"})
+
+	if err := contract.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	derivation, err := contract.Derive(estateEnvironments())
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+
+	issuing := issuingByKey(derivation)
+
+	if got := credentialRoleNames(issuing[issuingKey{"dev", "private"}]); !slices.Equal(got, []string{"db-client", "db-devel"}) {
+		t.Errorf("dev private credential roles = %v, want [db-client db-devel]", got)
+	}
+
+	if got := credentialRoleNames(issuing[issuingKey{"prod", "private"}]); !slices.Equal(got, []string{"db-client"}) {
+		t.Errorf("prod private credential roles = %v, want [db-client]: db-devel lists dev alone", got)
+	}
+}
+
+func TestCredentialRoleEnvironmentsRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		domain       []string
+		environments []string
+		want         string
+	}{
+		"a name that is not bare":            {nil, []string{"dev.example"}, "is not a bare environment name"},
+		"a name twice":                       {nil, []string{"dev", "dev"}, `duplicates "dev"`},
+		"an empty list":                      {nil, []string{}, "environments is empty"},
+		"an environment the domain does not": {[]string{"dev"}, []string{"prod"}, `"prod" is not an environment of the domain [dev]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			contract := withDevelOnlyCredentialRole(t, tc.environments)
+			contract.DNSTrustDomain("private").Environments = tc.domain
+
+			wantValidateError(t, contract, tc.want)
+		})
+	}
+
+	// A domain that lists none cannot say what the estate's environments
+	// are: the derivation refuses a name the estate does not have.
+	contract := withDevelOnlyCredentialRole(t, []string{"devel"})
+	if err := contract.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	wantDeriveError(t, contract, estateEnvironments(), DeriveOptions{},
+		`credentialRoles[1].environments names "devel", which is no environment of the estate`)
+}
+
+// The yaml key of the list, read, refused empty, and written back.
+func TestCredentialRoleEnvironmentsKeyRoundTrip(t *testing.T) {
+	var role CredentialRole
+	if err := yaml.Unmarshal([]byte("name: db-devel\nenvironments: [devel]\n"), &role); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(role.Environments, []string{"devel"}) {
+		t.Errorf("environments read as %v", role.Environments)
+	}
+
+	out, err := yaml.Marshal(&role)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(out), "environments:") {
+		t.Errorf("written without environments:\n%s", out)
+	}
+
+	var empty CredentialRole
+	if err := yaml.Unmarshal([]byte("environments: []\n"), &empty); err != nil {
+		t.Fatal(err)
+	}
+
+	wantValidateError(t, withDevelOnlyCredentialRole(t, empty.Environments), "environments is empty")
+}

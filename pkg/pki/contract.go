@@ -368,6 +368,13 @@ type (
 		// CNValidations is how the common name must read: "email" or
 		// "hostname".
 		CNValidations []string `yaml:"cnValidations,omitempty"`
+		// Environments, set, is which environments get this role on their
+		// issuing CA; the others derive nothing of it. Left out, every
+		// environment the domain reaches does, which is what a role
+		// authored before the list existed keeps deriving. Stated, it names
+		// at least one environment, each once, and each one the domain
+		// reaches: an empty list is refused rather than read as either.
+		Environments []string `yaml:"environments,omitempty"`
 		// OrganizationalUnit is the subject OU every certificate of this
 		// role carries, pinned by the role: a CSR cannot choose or change it
 		// (OpenBAO's sign endpoint takes only the common name from a CSR).
@@ -993,6 +1000,13 @@ func (d *DNSTrustDomain) Reaches(environment string) bool {
 	}
 
 	return len(d.Environments) == 0 || slices.Contains(d.Environments, environment)
+}
+
+// Reaches reports whether environment gets this role: it is listed in
+// Environments, or the list is left out. Whether the domain reaches the
+// environment at all is [DNSTrustDomain.Reaches]'s question, asked first.
+func (r *CredentialRole) Reaches(environment string) bool {
+	return len(r.Environments) == 0 || slices.Contains(r.Environments, environment)
 }
 
 // URITrustDomain returns the authored URI trust domain with this name, or

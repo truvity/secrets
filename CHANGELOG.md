@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## v0.64.0
+
+### Added
+
+- **`credentialRoles[].environments`: a credential role may name the environments it is derived for.** Until now every credential role of a DNS trust domain landed on the issuing CA of every environment the domain reaches, so a role only one environment needs (a development database's client-certificate role, say) was also minted on the others. With `environments: [devel]` the role derives for `devel` alone; the issuing CAs of the other environments carry the roles they carried. Left out, the role derives for every environment of its domain, exactly as before: no existing contract changes what it derives. Stated, the list names at least one environment, each once, and each one the domain reaches (an empty list is refused, not read as either), and the derivation refuses a name the estate does not have, so a misspelling cannot silently derive the role nowhere.
+
 ## v0.63.0
 
 ### Added

@@ -291,7 +291,10 @@ are its `names` resolved for the environment.
 CA that sign a caller's own CSR -- a person's database client certificate,
 never a workload's: `name`, `subjectMount` (the auth mount in the same
 namespace whose alias name the common name must equal), `cnValidations`
-(`email` or `hostname`), `organizationalUnit` (optional: the subject OU the
+(`email` or `hostname`), `environments` (optional: the environments that get the role; left
+out, every environment the domain reaches does, as before the key existed;
+stated, it names at least one, each once and each one the domain reaches, and
+the derivation refuses a name the estate does not have), `organizationalUnit` (optional: the subject OU the
 role pins on every certificate, a lowercase identifier that may also contain `-`; a CSR cannot choose
 or change it, so a relying party can read it as an attribute of the role),
 `usage`, `keyCurve`, and `lifetimes` (`default` and
