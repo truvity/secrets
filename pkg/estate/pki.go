@@ -494,9 +494,7 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 		Zones: map[string]string{
 			in.Private: privateZone,
 		},
-		Catalog: map[string][]string{
-			pki.CatalogKey(in.Origin, in.OriginRole): slices.Clone(cluster.OriginNames),
-		},
+		Catalog: originCatalog(in, cluster),
 	}
 
 	// The origin zone is needed only where the origin domain reaches.
@@ -536,6 +534,32 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 	}
 
 	return environment, nil
+}
+
+// originCatalog is the catalog the origin role draws its names from: the
+// cluster's origin names under the origin domain and, the same names, under
+// each successor of it (ADR 0010). A successor's origin role is the same
+// role at the same edge, so it may sign the same hosts; a successor of any
+// other domain is not given them. Each entry is its own copy.
+func originCatalog(in *PKI, cluster *Cluster) map[string][]string {
+	catalog := map[string][]string{
+		pki.CatalogKey(in.Origin, in.OriginRole): slices.Clone(cluster.OriginNames),
+	}
+
+	if in.Contract == nil {
+		return catalog
+	}
+
+	for i := range in.Contract.TrustDomains.DNS {
+		domain := &in.Contract.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" || domain.SuccessorOf != in.Origin {
+			continue
+		}
+
+		catalog[pki.CatalogKey(domain.Name, in.OriginRole)] = slices.Clone(cluster.OriginNames)
+	}
+
+	return catalog
 }
 
 // reachesIdentity reports whether a URI trust domain of the contract lists
