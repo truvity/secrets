@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## v0.65.0
+
+### Fixed
+
+- **`pkg/estate`: a successor of the origin domain signs the edge catalog's names.** A DNS trust domain that is `successorOf` the origin domain, with an origin role whose names come from the catalog, found no names: the estate keyed `Cluster.OriginNames` under the origin domain alone, so the successor's origin role resolved to no allowed domain and the build refused it (`role origin resolves to no allowed domain, so it could sign nothing`). The cluster's origin names are now also keyed under each such successor, as an independent copy, so its origin role signs the same hosts as the origin's. A successor of any other domain is not given them. An estate with no successor of the origin domain builds a byte-identical catalog. As for any further DNS domain, a signed successor still needs its own entry in `Cluster.Zones` on every cluster it reaches.
+
 ## v0.64.0
 
 ### Added
