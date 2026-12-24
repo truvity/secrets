@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## v0.66.0
+
+### Added
+
+- **`pkg/custody`: the by-key alert rule and `AlertQueueARN`.** With `Args.AlertQueueARN` set (an SQS queue ARN), each custody region gains a rule, `<sign alert name>-by-key`, that matches every KMS call naming the root key, not only `Sign`, except the metadata reads (`Describe`, `Get`, `List`) that scanners make all day, and the region's alert topic is subscribed to the queue (not raw). `Args.AlertTopicARNs()` lists every alert topic `Deploy` makes, so the queue policy and a receiver's topic allow list can be derived from the same declaration. It also adds one account-level rule per custody region, `<SignAlertPrefix>access-denied`, that matches every KMS call refused with an `AccessDenied` error code, the same reads apart: a call the caller's own IAM policy refuses names no key in CloudTrail, so no by-key rule sees it. Empty `AlertQueueARN` changes nothing: the goldens are unchanged.
+
 ## v0.65.0
 
 ### Fixed
