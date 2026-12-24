@@ -158,6 +158,55 @@ ceremony, or its signature is the one nobody hears:
    `PendingConfirmation` until someone follows the AWS mail, in both
    regions; `aws sns list-subscriptions-by-topic` shows which are.
 
+## The by-key rule and the alert receiver
+
+**`AlertQueueARN`** (an SQS queue ARN) adds, in each custody region, a
+second rule beside the Sign rule, `<sign alert name>-by-key`. It matches
+every KMS call that names the key, whatever the operation and whether it
+succeeded, except the plain metadata reads (`Describe`, `Get`, `List`). A
+root has no routine use, so a refused `Decrypt`, a grant or a changed tag
+is worth a look too. It publishes to the same per-region topic, and that topic is
+subscribed to the queue (not raw: the receiver verifies the SNS
+envelope), so the alert reaches the on-call receiver, not only the
+`Notify` addresses. Empty, nothing changes.
+
+The rules keep EventBridge's default state, `ENABLED`. It drops CloudTrail's
+`Describe`, `Get` and `List` events and still receives `Sign`, `Decrypt` and
+every write. The metadata reads are left out on purpose: compliance scanners
+and access analyzers read every key all day, are often refused, and would bury
+the alerts that matter. The trail still records them.
+
+Expect the by-key rule to fire on a ceremony's signing and on an apply that
+changes the key. Announce both to the on-call first.
+
+The queue's policy must admit every topic, and a receiver that keeps an
+allow list of topics confirms only the topics on it.
+**`Args.AlertTopicARNs()`** returns every topic `Deploy` makes (one per
+generation and custody region), from the same `Args`: derive the policy
+and the allow list from it, list the topics first, then apply the custody
+with the queue set, and check that the subscriptions are `Confirmed`. A
+subscription made before the queue policy admits its topic stays pending.
+
+Turning the by-key rule on for a live custody sends no alert by itself: the
+apply creates rules and subscriptions and only reads the key.
+
+### Refused calls: the account-level rule
+
+A call that the caller's own IAM policy or boundary refuses is recorded
+before KMS resolves the key: its CloudTrail record has no `resources` and no
+`requestParameters.keyId`, so the by-key rule cannot see it. With
+`AlertQueueARN` set, each custody region therefore also gets one
+account-level rule, `<SignAlertPrefix>access-denied`: every `aws.kms` event
+whose `errorCode` starts with `AccessDenied`, whichever key, metadata reads
+apart. It targets the
+region's alert topic of the first generation, already subscribed to the
+queue. Two custodies in one account (different `SignAlertPrefix`) each make
+their own, so a refused call there alerts once per custody.
+
+Limit: a call refused at IAM by a principal in **another** account is logged
+only in the caller's account, so these rules cannot see cross-account probing.
+That belongs to the organisation trail and security tooling.
+
 ## Adopting existing custody
 
 `Deploy` registers every resource directly on the caller's context (under

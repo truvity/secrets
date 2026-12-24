@@ -129,6 +129,13 @@ type (
 		// The zero value renders every document as before it existed, so a
 		// custody already deployed is not changed by this module's upgrade.
 		StrictRoot bool
+		// AlertQueueARN is the SQS queue of an alert receiver every alert
+		// topic is subscribed to, beside the Notify addresses, and turns on
+		// the by-key rule in each custody region: every KMS call on the key
+		// but the metadata reads, not only Sign (by_key_alerts.go). Empty keeps the alerting as it
+		// was. The queue policy and the receiver's allow list must name
+		// AlertTopicARNs before the apply.
+		AlertQueueARN string
 		// Tags returns the tags for one group of resources; nil tags
 		// nothing.
 		Tags func(TagScope) map[string]string
@@ -215,6 +222,10 @@ func Deploy(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Cus
 	}
 
 	custody := &Custody{AdminRole: adminRole, CeremonyRole: ceremonyRole}
+	// The first generation's provider and alert topic of each custody region
+	// carry the account-level access-denied rule (by_key_alerts.go).
+	var regional []accessDeniedScope
+	seen := map[string]bool{}
 	for _, generation := range args.Generations {
 		provider, err := args.provider(ctx, generation.ID+"-primary", generation.Region, opts)
 		if err != nil {
@@ -227,12 +238,28 @@ func Deploy(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Cus
 				return nil, err
 			}
 		}
+		for _, r := range []struct {
+			region   string
+			provider *awspulumi.Provider
+		}{{generation.Region, provider}, {generation.ReplicaRegion, replicaProvider}} {
+			if r.region != "" && !seen[r.region] {
+				seen[r.region] = true
+				regional = append(regional, accessDeniedScope{generation: generation.ID, region: r.region, provider: r.provider})
+			}
+		}
 
 		keys, err := deployGeneration(ctx, args, generation, adminRole.Arn, ceremonyRole.Arn, provider, replicaProvider, opts)
 		if err != nil {
 			return nil, err
 		}
 		custody.Generations = append(custody.Generations, *keys)
+	}
+	if args.AlertQueueARN != "" {
+		for _, scope := range regional {
+			if err := deployAccessDeniedAlert(ctx, args, scope, opts); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return custody, nil
 }
@@ -293,6 +320,9 @@ func (a Args) validate() error {
 		return err
 	}
 	if err := a.validateStrictRoot(); err != nil {
+		return err
+	}
+	if err := a.validateAlertQueue(); err != nil {
 		return err
 	}
 	return validateTrustConditions(a.CeremonyTrustConditions)
