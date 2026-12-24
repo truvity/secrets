@@ -297,16 +297,6 @@ func refusesOutsideTheApply(t *testing.T, name string, grant map[string][]string
 	assert.True(t, matches("a/*", "a/b/c"))
 }
 
-func TestCredentialRolesAreRefusedInAPartyNamespace(t *testing.T) {
-	in := withVendorNamespace(t, false)
-	vendorDomain := in.PKI.Contract.DNSTrustDomain(vendor)
-	vendorDomain.CredentialRoles = slices.Clone(in.PKI.Contract.DNSTrustDomain(in.PKI.Private).CredentialRoles)
-	require.NotEmpty(t, vendorDomain.CredentialRoles, "the example's private domain declares a credential role")
-	require.NoError(t, in.PKI.Contract.Validate())
-
-	wantBuildError(t, in, "declares credential roles; a party's namespace signs no person's request")
-}
-
 // The estate's model splits as the server owner's and the party's runs
 // would: every resource of the party's namespaces exactly once, the party's
 // only inside its PKI mounts.
@@ -380,4 +370,72 @@ func TestTheIntermediatesDoorNeedsAKnownEnvironment(t *testing.T) {
 
 	_, err = desired.Model()
 	require.ErrorContains(t, err, `PKI.VendorDoors.IntermediateEnvironment "nope" is no cluster of the estate`)
+}
+
+// A pending domain the server owner's own root signs (ADR 0006's phase A,
+// here a successor beside its predecessor in the same party namespace)
+// adds nothing to the party's door: the party imports nothing into it.
+// The door is what it was without the successor.
+func TestAnAuthoredPendingDomainAddsNothingToTheDoor(t *testing.T) {
+	was, err := estate.Build(withVendorNamespace(t, true))
+	require.NoError(t, err)
+
+	wasModel, err := was.Model()
+	require.NoError(t, err)
+
+	in := withVendorNamespace(t, true)
+	next := *in.PKI.Contract.DNSTrustDomain(vendor)
+	next.Name = successor
+	next.SuccessorOf = vendor
+	next.DomainIntermediate.Name = "example-vendor-a-2027-09"
+	next.Placement.IssuingMount = ""
+	in.PKI.Contract.TrustDomains.DNS = append(in.PKI.Contract.TrustDomains.DNS, next)
+	require.NoError(t, in.PKI.Contract.Validate())
+
+	in.PKI.ClusterIssuers[successor] = "vendor-a-2027-ca"
+	in.PKI.PendingDomains = []string{successor}
+
+	desired, err := estate.Build(in)
+	require.NoError(t, err)
+	require.Len(t, desired.PKI.Pending, 1)
+	assert.Equal(t, "vendor-a", desired.PKI.Pending[0].Namespace)
+
+	m, err := desired.Model()
+	require.NoError(t, err)
+
+	for _, name := range []string{"vendor-a", "vendor-a/alpha"} {
+		assert.Equal(t, grantOf(t, modelNamespace(t, wasModel, name)), grantOf(t, modelNamespace(t, m, name)), "%s's door", name)
+	}
+}
+
+// A party namespace whose only domain is pending under the server owner's
+// own root has nothing for its party to do: no door there (no mount, no
+// role, no policy), rather than a policy that grants nothing and fails the
+// model for every party. The live party's door is what it was. Once the
+// domain is signed, its namespace gets today's door.
+func TestAPartyWaitingOnTheServerOwnerHasNoDoorYet(t *testing.T) {
+	was, err := estate.Build(withVendorNamespace(t, true))
+	require.NoError(t, err)
+
+	wasModel, err := was.Model()
+	require.NoError(t, err)
+
+	in := withVendorNamespace(t, true)
+	example.WithAuthoredPendingVendor(t, &in)
+
+	desired, err := estate.Build(in)
+	require.NoError(t, err)
+	require.Len(t, desired.PKI.Pending, 1)
+	assert.Equal(t, example.AuthoredPendingDomain, desired.PKI.Pending[0].Namespace)
+
+	m, err := desired.Model()
+	require.NoError(t, err)
+
+	waiting := modelNamespace(t, m, example.AuthoredPendingDomain)
+	assert.Empty(t, waiting.Auth, "the waiting party's door mount")
+	assert.Empty(t, waiting.Policies, "the waiting party's door policy")
+
+	for _, name := range []string{"vendor-a", "vendor-a/alpha"} {
+		assert.Equal(t, grantOf(t, modelNamespace(t, wasModel, name)), grantOf(t, modelNamespace(t, m, name)), "%s's door", name)
+	}
 }

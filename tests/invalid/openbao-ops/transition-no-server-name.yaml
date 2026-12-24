@@ -1,0 +1,8 @@
+# The transition scrape verifies a name of its own: without one it has
+# nothing to verify against.
+serverMetrics:
+  enabled: true
+  podMonitor:
+    transition:
+      enabled: true
+      caSecretName: openbao-old-tls

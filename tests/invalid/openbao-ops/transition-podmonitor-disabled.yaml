@@ -1,0 +1,10 @@
+# The transition scrape is a second PodMonitor: with the first one off there
+# is nothing to transition from.
+serverMetrics:
+  enabled: true
+  podMonitor:
+    enabled: false
+    transition:
+      enabled: true
+      tlsServerName: openbao-old.example.internal
+      caSecretName: openbao-old-tls

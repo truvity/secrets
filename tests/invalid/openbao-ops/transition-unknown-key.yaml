@@ -1,0 +1,7 @@
+# The schema is strict: a misspelt key is refused, not ignored.
+serverMetrics:
+  enabled: true
+  podMonitor:
+    transition:
+      enabled: true
+      caSecret: openbao-old-tls

@@ -167,6 +167,11 @@ type (
 // The key and its certificate request are protected: replacing them is
 // an explicit, reviewed migration, never an ordinary Pulumi update. When
 // !options.MountExists, the mount this registers is protected too.
+//
+// Given the provider a [Deploy] in the same program made
+// ([Result.Provider]), the mount and the request wait for the namespace
+// that Deploy creates for options.Namespace (or for its nearest parent
+// it creates), so a fresh apply never sends them before it exists.
 func BootstrapEnvironmentCA(c *pulumi.Context, provider *vault.Provider, options BootstrapEnvironmentCAOptions) (pulumi.StringOutput, error) {
 	if options.Mount == "" || options.KeyName == "" || options.CommonName == "" {
 		return pulumi.StringOutput{}, fmt.Errorf("apply: bootstrap environment CA requires a mount, a key name and a common name")
@@ -205,7 +210,11 @@ func BootstrapEnvironmentCA(c *pulumi.Context, provider *vault.Provider, options
 		csrAliases = legacyAlias(csrResource, options.ResourceName)
 	}
 
-	dependsOn := []pulumi.Resource{}
+	// The namespace this registers into, when the program's own Deploy
+	// (the one that made provider) creates it: the mount and the request
+	// wait for it, or a fresh apply can send them before it exists.
+	inside := namespaceResource(provider, options.Namespace)
+	waits := dependsOn(inside)
 
 	if !options.MountExists {
 		defaultTTL, err := model.DurationSeconds(options.DefaultLeaseTTL)
@@ -225,12 +234,12 @@ func BootstrapEnvironmentCA(c *pulumi.Context, provider *vault.Provider, options
 			Description:            pulumi.String(options.MountDescription),
 			DefaultLeaseTtlSeconds: pulumi.Int(defaultTTL),
 			MaxLeaseTtlSeconds:     pulumi.Int(maxTTL),
-		}, append(opts, mountAliases...)...)
+		}, append(append(opts, mountAliases...), waits...)...)
 		if err != nil {
 			return pulumi.StringOutput{}, fmt.Errorf("apply: bootstrap environment CA mount: %w", err)
 		}
 
-		dependsOn = append(dependsOn, mount)
+		waits = dependsOn(inside, mount)
 	}
 
 	if options.RequestElsewhere {
@@ -253,7 +262,7 @@ func BootstrapEnvironmentCA(c *pulumi.Context, provider *vault.Provider, options
 		Format:            pulumi.String("pem"),
 		ExcludeCnFromSans: pulumi.Bool(true),
 		Organization:      pulumi.String(options.Organization),
-	}, append(append(opts, csrAliases...), pulumi.DependsOn(dependsOn))...)
+	}, append(append(opts, csrAliases...), waits...)...)
 	if err != nil {
 		return pulumi.StringOutput{}, fmt.Errorf("apply: bootstrap environment CA certificate request: %w", err)
 	}

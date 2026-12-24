@@ -179,6 +179,84 @@ say, that reaches only the environments that vendor runs in, its
 intermediate constrained to its own suffix so its chain can sign nothing
 under another's.
 
+### A successor domain, for rotating an intermediate
+
+A live DNS domain's intermediate is replaced by declaring a **successor**
+beside it ([ADR 0010](decisions/0010-successor-and-imported-intermediates.md)),
+never by re-pointing the live domain at a new root generation: re-pointed,
+the domain is pending until its new artifact is committed, and a pending
+domain derives nothing, so every environment it reaches would stop issuing
+for the gap.
+
+```yaml
+trustDomains:
+  dns:
+    - name: vendor-a
+      suffix: vendor-a.private
+      rootGeneration: vendor-a-root-2026-01
+      namespace: vendor-a
+      domainIntermediate:
+        name: vendor-a-intermediate-2026-01
+        permittedDnsDomains: [vendor-a.private]
+        # ...
+    - name: vendor-a-2027
+      successorOf: vendor-a
+      suffix: vendor-a.private
+      rootGeneration: vendor-a-root-2027-01
+      namespace: vendor-a
+      domainIntermediate:
+        name: vendor-a-intermediate-2027-01   # the generation is in the name
+        permittedDnsDomains: [vendor-a.private]
+        # ...
+```
+
+`Validate` holds a successor to these rules:
+
+- `successorOf` names another DNS domain of the same contract (not itself,
+  not a URI domain), one that is not a successor itself and has no other
+  successor: one rotation at a time per domain, and a successor has no
+  successor until its own predecessor is removed.
+- Its `suffix` equals the predecessor's, and its
+  `domainIntermediate.permittedDnsDomains` holds the same entries (in any
+  order): not nested, not wider, not narrower, not dropped. During the
+  overlap the two chains sign exactly the names one could.
+- Everything else is its own: its name, its intermediate's issuer name (and
+  so `<issuer>-<environment>` for each issuing CA), and both mounts. The
+  defaults (`pki-<name>`) already differ; an authored `domainMount` or
+  `issuingMount` equal to the predecessor's is refused. It may sit in the
+  predecessor's party namespace or another, and name the same or another
+  root generation.
+- The pair is the one overlap the separation rules admit: the two are not
+  held apart from each other, a `static` role of either may sign the
+  other's names, and so may a `catalog` name at derive time. Every third
+  domain is kept apart from both, as before.
+
+Each of the two derives on its own. The successor is pending
+(`DeriveOptions.PendingDomains`) until its intermediate is signed, and then
+derives in full beside the predecessor; the predecessor derives exactly what
+it did before the successor was declared. A predecessor is never pending:
+`DeriveWith` refuses it, and so does `pkg/estate`, which also refuses a
+successor whose cluster issuer is its predecessor's. The environments take a
+zone for the successor under its own name.
+
+The rotation is four changes: add the successor, pending; commit its signed
+intermediate (both issue in every environment they reach); switch
+consumers to the successor's cluster issuer, environment by environment;
+once the predecessor's last leaf has expired, remove the predecessor (a
+reviewed delete) and drop `successorOf` in the same change. The successor
+keeps its name.
+
+A domain in a party namespace, the successor included, keeps that
+namespace in `pkg/estate`'s view (`DomainAuthority.Namespace`). Its signed
+intermediate is the apply's `External` issuer in `<namespace>`, and
+`Desired.SignedChain` loads it as every domain intermediate is loaded:
+`Chains.DomainIntermediate` under the domain's own root generation, never
+as an environment's identity CA. The restore check, whose policy lives in
+root, reads its certificate and issuer record by OpenBAO's namespaced path,
+`<namespace>/<mount>/cert/ca` and `<namespace>/<mount>/issuer/<issuer>/json`,
+as it reads the environments' issuing CAs, and nothing else of the party's
+namespace.
+
 **`trustDomains.uri`** is a workload-identity shape (a URI name constraint
 instead of a DNS one): no DNS suffix, no per-role name patterns, one role
 signing a URI SAN alone, and an **explicit per-environment allow-list**
@@ -213,13 +291,18 @@ are its `names` resolved for the environment.
 CA that sign a caller's own CSR -- a person's database client certificate,
 never a workload's: `name`, `subjectMount` (the auth mount in the same
 namespace whose alias name the common name must equal), `cnValidations`
-(`email` or `hostname`), `organizationalUnit` (optional: the subject OU the
+(`email` or `hostname`), `environments` (optional: the environments that get the role; left
+out, every environment the domain reaches does, as before the key existed;
+stated, it names at least one, each once and each one the domain reaches, and
+the derivation refuses a name the estate does not have), `organizationalUnit` (optional: the subject OU the
 role pins on every certificate, a lowercase identifier that may also contain `-`; a CSR cannot choose
 or change it, so a relying party can read it as an attribute of the role),
 `usage`, `keyCurve`, and `lifetimes` (`default` and
 `maximum`; `renewBefore` is refused, a credential is minted for one use and
-must sit inside the domain's own leaf lifetimes). Nothing grants them: which
-groups may sign with one is the consumer's policy.
+must sit inside the domain's own leaf lifetimes). Nothing here grants them:
+which groups may sign with one is the consumer's policy. A domain in a party's
+namespace may declare them too (ADR 0008, amended 2026-12-02): the issuing CA is
+in `<vendor>/<env>`, and so is the roster login the role's `subjectMount` names.
 
 ## Per-environment identity CAs, and why
 
@@ -268,7 +351,9 @@ applies.
 environment's root-signed CA (it must contain `{environment}`; the default is
 `<domain name>-<environment>`), for the same reason `ArtifactPattern` exists:
 an estate that adopted deployed CAs keeps the names they carry, because the
-apply's resources are named after the issuer.
+apply's resources are named after the issuer. `{generation}` is substituted
+too, with the domain's root generation, so two generations of an adopted CA
+keep distinct, recognisable names (`example-identity-{generation}-{environment}`).
 
 `EnvironmentCA.ArtifactPattern` names the per-environment CA's committed
 artifact when the library default (`<generation>-intermediate-<domain
@@ -277,6 +362,56 @@ before adopting this package: `{generation}` and `{environment}` are
 substituted (the pattern must contain `{environment}`, or two
 environments' CAs would collide onto the same file), so an existing,
 already-signed artifact needs no rename to be read by `Contract` methods.
+
+### Several identity domains per environment
+
+URI trust domains may be several per environment, each under its own root
+generation ([ADR 0010](decisions/0010-successor-and-imported-intermediates.md),
+decision 3). That is how a workload-identity CA is replaced without an
+outage: a second domain is added beside the live one (its own name, its own
+`issuingMount`, an issuer name that carries its generation), its environment
+CAs are signed under the new root, both are trusted, consumers cut over
+cluster by cluster, and the old domain is removed in a reviewed change once
+its last leaf has expired.
+
+```yaml
+trustDomains:
+  uri:
+    - name: identity
+      rootGeneration: example-root-2026-01
+      issuingMount: pki-identity
+      environments: [dev, prod]
+      environmentCA:
+        issuerNamePattern: "example-identity-2026-01-{environment}"
+        # ...
+    - name: identity-next
+      rootGeneration: example-root-2027-01
+      issuingMount: pki-identity-next
+      environments: [dev, prod]
+      environmentCA:
+        issuerNamePattern: "example-identity-{generation}-{environment}"
+        # ...
+```
+
+Nothing keeps two URI domains' values apart: both may constrain one
+environment's CA to the same SPIFFE trust domain (the same name under a new
+root) or to different ones (a trust-domain move). Each still constrains its
+own CA to exactly one value. What `Validate` does keep apart is what the
+server and the artifact directory would mix up: every issuer name is
+claimed once across the contract (a trust domain, a domain intermediate, an
+environment CA), so two domains whose patterns give one name are refused,
+and every ceremony artifact needs a file of its own -- a root, a domain
+intermediate, each environment CA -- so two `artifactPattern`s that give
+one file name (for example the same pattern without `{generation}`, or a
+pattern under one root) are refused, naming both owners. An issuer name a
+pattern makes with the domain's generation must still be a DNS-safe name.
+
+`Derive` needs each domain's value in `Environment.Zones` under its own
+name, and takes each domain's pending environments in
+`Environment.PendingCAs`: one domain may be pending in an environment where
+another is live. `pkg/estate` builds the list from `PKI.Identity` and
+`PKI.Identities`, each with a zone source and its own signed state
+([estate.md](estate.md#the-pki)).
 
 ## Two curves
 
@@ -317,7 +452,10 @@ this package derives from the contract:
    there. It registers the mount and the request under the names
    `Deploy` will give them (`<namespace>-<mount>` and `<issuer>-csr`), so
    phase B adopts both with no create and no delete; pass the same
-   `Options.Rename` to both.
+   `Options.Rename` to both. Given the provider `Deploy` returned
+   (`Result.Provider`), both wait for the namespace they go into when
+   that `Deploy` creates it, so one program can make a party's namespace
+   and its pending domain's mount on the same fresh apply.
 2. Someone runs `Contract.DNSIntermediateSpec` / `URIIntermediateSpec` /
    `EnvironmentCASpec` to build the `ceremony.IntermediateSpec`, then
    `ceremony.PrepareIntermediate` + `--print-template` to review the exact
@@ -498,7 +636,9 @@ constraint entry beside it to lie outside it. It refuses two DNS domains
 whose suffixes or constraint entries are equal or nested, and a `static`
 pattern that is equal to, under or above another DNS domain's suffix or
 entry; the derivation refuses a `catalog` name the same way, with a leading
-`*.` dropped. A role's names need not sit under its own suffix: an
+`*.` dropped. A declared predecessor and successor are the one exception:
+their names are equal by rule, and each is not "another" domain to the
+other (see "A successor domain, for rotating an intermediate"). A role's names need not sit under its own suffix: an
 unconstrained domain's roles are its only fence.
 
 `DeriveWith` takes `DeriveOptions` as well. `PendingDomains` names the DNS
@@ -508,7 +648,7 @@ its zone. It derives a `PendingIntermediate` in `Derivation.Pending`: its
 domain mount's path, description and lease, and its key's name and subject.
 That is phase A of its ceremony, which `apply.BootstrapEnvironmentCA`
 registers in root under the names `Deploy` later adopts. A pending domain
-needs a domain mount of its own. `Derive` is `DeriveWith` with no options.
+needs a domain mount of its own, and is never another domain's predecessor. `Derive` is `DeriveWith` with no options.
 
 The result is a `Derivation`: `Domains` (the domain intermediates, `external`
 issuers whose committed artifact is at `ArtifactPath`) and `Issuing` (each
@@ -594,8 +734,10 @@ migration:
       sha256: 4F0C...                       # the certificate's SHA-256 (DER), hex
 ```
 
-An external anchor signs nothing here and nothing here is declared under
-it. Nothing about it is re-derived from this contract, so `TrustAnchors`
+An external anchor signs nothing here, and nothing here is declared under
+it unless a DNS trust domain names it in `externalRoot` ([below](#a-domain-under-an-external-root-imported-by-the-party);
+ADR 0010 narrows ADR 0009 for those roots alone). Nothing about it is
+re-derived from this contract, so `TrustAnchors`
 holds the file to the shape every authored root has, and refuses it
 unless it is:
 
@@ -615,6 +757,120 @@ given. `Validate` checks the list whatever else the contract leaves out,
 and refuses a name that is an authored generation, a duplicate name, one
 digest under two names, a path outside the artifact directory, and a
 digest that is not 64 hex digits.
+
+### A domain under an external root, imported by the party
+
+A DNS trust domain may be declared under a `migration.trustedExternal`
+root instead of an authored generation
+([ADR 0010](decisions/0010-successor-and-imported-intermediates.md),
+decisions 2 and 4). The party that holds the root signs the domain's
+intermediate in its own repository and imports it itself; nothing of it is
+committed here.
+
+```yaml
+migration:
+  trustedExternal:
+    - name: vendor-b-root-2026-12
+      certificate: external/vendor-b-root-2026-12.pem
+      sha256: 4F0C...
+trustDomains:
+  dns:
+    - name: vendor-b
+      suffix: vendor-b.private
+      externalRoot: vendor-b-root-2026-12   # instead of rootGeneration
+      namespace: vendor-b                    # required with externalRoot
+      domainIntermediate:
+        name: vendor-b-intermediate-2026-12
+        maxPathLen: 1                        # 1 or more: an issuing CA sits below
+        permittedDnsDomains: [vendor-b.private]
+        # ...
+```
+
+`Validate` refuses an `externalRoot` beside a `rootGeneration`, one that
+names an authored generation (declare the domain under it with
+`rootGeneration`) or no `trustedExternal` entry, one without a
+`namespace`, and an intermediate `maxPathLen` below 1. The root's own
+lifetime and path length are the certificate's, so they are checked when
+the import is verified, not here.
+
+The lifecycle:
+
+1. **The server owner's run** makes the mount, the key (`internal`) and the
+   request, as for any pending domain (phase A of
+   [the two-phase ceremony](#the-two-phase-ceremony)), in the domain's
+   namespace, and exports the request under the domain's request output
+   (`stack.Options.DomainCSROutputs`).
+2. **The party** signs that request with its own root in its own
+   repository, where its own contract declares the same domain (same name,
+   suffix and intermediate template) under its authored root generation:
+   `openbaoctl pki sign-intermediate --contract`, committed there.
+3. **The party imports** it into the domain's mount through its own login
+   to its own namespace: `openbaoctl pki import-intermediate`
+   ([ceremony.md](ceremony.md#import-intermediate-a-party-imports-its-own-intermediate)).
+   With `PKI.VendorDoors`, that login is the namespace's door, and while the
+   domain is pending its policy grants on the domain's mount exactly what
+   the import does: `read` of `<mount>/key/<intermediate name>` (the key
+   it pairs the certificate with before writing), `update` of
+   `<mount>/intermediate/set-signed`, and `read` and `update` of
+   `<mount>/issuer/+` (the issuers set-signed makes, the one it names,
+   and the read-back). Nothing else of the mount, nothing of another
+   mount or namespace, no issuing mount (none exists yet). Once the import
+   verifies, the domain is a PKI mount of the namespace and the door's
+   grant is every party door's.
+
+   A party namespace whose domains are all pending under a root the
+   server owner authors (none under an external root) gets no door at
+   all: no `PKI.VendorDoors` mount, role or policy there. The server owner
+   signs and imports those intermediates itself, so the party has nothing
+   to do yet, and a door would grant nothing; since the doors are one
+   setting for every party, such a policy would fail the model for every
+   party's door. Once one of those domains is signed and live, its mount
+   is the namespace's and the door appears, with every party door's grant,
+   on the next run. A door that would grant nothing for any other reason
+   is still refused.
+4. **The server owner's next run reads it back before it builds the desired
+   state** (`stack.ReadImports`, with its own login: `apply.LoginServer`)
+   and verifies it (`Contract.VerifyImported`): it chains to the pinned
+   root and to nothing else; the issuer's `key_id` is the mount's key of
+   the intermediate's name, that key's subject key identifier is the
+   certificate's public key's, and the certificate's public key is the
+   request's -- the request this stack exported, as its own state holds it
+   (the caller passes it in, from the stack's request output); and its
+   profile is the declared one: a CA with the declared path length, key
+   usage exactly certificate and CRL signing, the declared subject, critical
+   name constraints equal to the declared ones with every IP range
+   excluded, no alternative name, ECDSA P-384 with SHA-384, a validity
+   inside the root's, no longer than `lifetimes.domainIntermediate`, and
+   valid now. A domain that verifies is passed as
+   `PKI.ImportedDomains` (`DeriveOptions.ImportedDomains`) and derives in
+   full; any other stays pending and derives nothing.
+
+Verified, the domain's intermediate is an **imported** issuer in the model
+(`model.PKIIssuer.Imported`): the key and its request are registered as for
+any intermediate, the certificate import (`set-signed`) is not -- the party
+made it -- and everything after it is: the issuer's name and usage, the
+mount's default issuer, URLs, CRL and tidy, and the issuing CAs it signs
+inside OpenBAO in each `<namespace>/<env>`. Their organization is the
+intermediate's own (the derivation does not read the external root's
+certificate). The pending and the imported domain register the mount and the
+request under the same names with the same inputs, so verifying it creates
+and deletes nothing.
+
+**A domain that verified once does not return to pending on its own.** If a
+run finds its certificate missing or failing verification while any of its
+issuing CAs exists in an environment it reaches, `ReadImports` fails the
+run rather than build the domain as pending, which would delete them. Going
+back to pending is a reviewed change to the inputs. A read that fails is an
+error too, never a pending domain -- but a namespace or mount that does
+not exist yet is no failure: the first run reads before its own apply
+creates the party namespace and the mount, OpenBAO answers 404
+(`namespace not found`, or no route for the mount; 2.6 and 2.7 alike), and
+the domain is pending under the same guard. A domain under an external root is never
+listed in `PKI.PendingDomains` / `DeriveOptions.PendingDomains`: whether it
+is pending is read from the server.
+
+The cost: the domain is live one run after the party's import, and a
+preview of a contract with such a domain needs the server reachable.
 
 ## What this package deliberately does not do
 

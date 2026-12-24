@@ -52,8 +52,8 @@ type (
 	}
 
 	// PKIIssuer is one CA whose key OpenBAO generates inside the mount and
-	// never exports. Exactly one of SelfSigned, SignedBy and External says
-	// who signs its certificate.
+	// never exports. Exactly one of SelfSigned, SignedBy, External and
+	// Imported says who signs its certificate.
 	PKIIssuer struct {
 		// Name is the issuer's name and its key's name. Names are unique
 		// across the server: the apply names resources and outputs after
@@ -78,6 +78,12 @@ type (
 		// elsewhere. The apply exports the certificate request and imports
 		// the chain the caller supplies.
 		External bool `yaml:"external,omitempty"`
+		// Imported is signed outside OpenBAO and imported by someone else
+		// -- the party that holds the root (ADR 0010). The apply generates
+		// the key and exports its request, as for External, but writes no
+		// certificate: it names the issuer the party imported, and the
+		// caller has verified it before declaring it.
+		Imported bool `yaml:"imported,omitempty"`
 	}
 
 	// IssuerRef names an issuer: the namespace ("" is root), the mount,
@@ -283,21 +289,21 @@ func (i *PKIIssuer) Validate() error {
 	}
 
 	sources := 0
-	for _, set := range []bool{i.SelfSigned, i.SignedBy != nil, i.External} {
+	for _, set := range []bool{i.SelfSigned, i.SignedBy != nil, i.External, i.Imported} {
 		if set {
 			sources++
 		}
 	}
 
 	if sources != 1 {
-		return fmt.Errorf("issuer %q must be exactly one of selfSigned, signedBy and external", i.Name)
+		return fmt.Errorf("issuer %q must be exactly one of selfSigned, signedBy, external and imported", i.Name)
 	}
 
 	if i.MaxPathLength < 0 {
 		return fmt.Errorf("issuer %q has a negative path length; an unbounded CA is never declared", i.Name)
 	}
 
-	if i.External {
+	if i.External || i.Imported {
 		return nil
 	}
 

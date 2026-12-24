@@ -1,6 +1,8 @@
 package apply
 
 import (
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -206,6 +208,26 @@ func (a *applier) issuer(s *scope, mount *pkiMount, desired *model.PKIIssuer) (*
 		imported    pulumi.Resource
 	)
 
+	// Imported by the party that holds the root (ADR 0010): the key and its
+	// request are this run's, the certificate is not. The issuer the party
+	// named is adopted by name; the caller verified it before declaring it.
+	if desired.Imported {
+		a.result.CertificateRequests[desired.Name] = csr.Csr
+
+		named, err := pkisecret.NewSecretBackendIssuer(a.c, a.name(desired.Name+"-issuer"), &pkisecret.SecretBackendIssuerArgs{
+			Namespace:  s.arg,
+			Backend:    mount.path,
+			IssuerRef:  pulumi.String(desired.Name),
+			IssuerName: pulumi.String(desired.Name),
+			Usage:      pulumi.String(importedIssuerUsage),
+		}, authority(s.base, s.created, csr)...)
+		if err != nil {
+			return nil, fmt.Errorf("name %s: %w", where, err)
+		}
+
+		return &pkiIssuer{mount: mount, resource: named}, nil
+	}
+
 	if desired.External {
 		a.result.CertificateRequests[desired.Name] = csr.Csr
 
@@ -224,6 +246,7 @@ func (a *applier) issuer(s *scope, mount *pkiMount, desired *model.PKIIssuer) (*
 
 		certificate = signed.CertificateBundle
 		imported = signed
+		a.result.IssuingCertificates[desired.Name] = issuingChain(signed)
 	}
 
 	set, err := pkisecret.NewSecretBackendIntermediateSetSigned(a.c, a.name(desired.Name+"-import"), &pkisecret.SecretBackendIntermediateSetSignedArgs{
@@ -297,6 +320,55 @@ func (a *applier) sign(
 	}
 
 	return signed, nil
+}
+
+// issuingChain is a signed issuer's certificate chain, leaf first: its own
+// certificate, the issuer that signed it, then the signer's chain as the
+// server returned it, each certificate once. It is built from the
+// signature's outputs and registers nothing.
+func issuingChain(signed *pkisecret.SecretBackendRootSignIntermediate) pulumi.StringOutput {
+	return pulumi.All(signed.Certificate, signed.IssuingCa, signed.CaChains).ApplyT(func(v []any) (string, error) {
+		parts := []string{v[0].(string), v[1].(string)}
+		parts = append(parts, v[2].([]string)...)
+
+		return joinCertificates(parts...)
+	}).(pulumi.StringOutput)
+}
+
+// joinCertificates concatenates the certificates of every PEM text, in
+// order, dropping a certificate it has already seen.
+func joinCertificates(texts ...string) (string, error) {
+	var (
+		out  []byte
+		seen = map[string]bool{}
+	)
+
+	for _, text := range texts {
+		rest := []byte(text)
+
+		for {
+			var block *pem.Block
+
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+
+			encoded := pem.EncodeToMemory(block)
+			if block.Type != "CERTIFICATE" || seen[string(encoded)] {
+				continue
+			}
+
+			seen[string(encoded)] = true
+			out = append(out, encoded...)
+		}
+	}
+
+	if len(out) == 0 {
+		return "", errors.New("the signature returned no certificate")
+	}
+
+	return string(out), nil
 }
 
 // pinAndMaintain pins the mount's default issuer and configures its

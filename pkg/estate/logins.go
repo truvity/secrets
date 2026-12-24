@@ -119,8 +119,8 @@ func environmentSpec(in *Inputs, cluster *Cluster, writers []Writer, desired *De
 		return builder.Environment{}, err
 	}
 
-	environment.Grants = groupGrants(in, env, dbClient, func(role string) (builder.Clause, bool) {
-		return credentialSign(in, desired, env, role)
+	environment.Grants = groupGrants(in, env, dbClient, func(role string) []builder.Clause {
+		return credentialSign(desired, env, role)
 	})
 
 	if env == in.Management {
@@ -461,7 +461,16 @@ func fleetLogins(in *Inputs, environment *builder.Environment, env string) error
 // dbClientRole is what the database client credential signs with: the
 // contract's database client role on the environment's private issuing CA,
 // whose mount the derivation decided. What is added here is who may sign.
-func dbClientRole(in *Inputs, desired *Desired, env string) (builder.Clause, error) {
+//
+// The role is optional: an empty PKI.DBClientRole says the estate has none
+// (its people hold per-project or per-customer database roles instead), and
+// the result is nil. A name that is set must be declared, so a typo still
+// fails here.
+func dbClientRole(in *Inputs, desired *Desired, env string) (*builder.Clause, error) {
+	if in.PKI.DBClientRole == "" {
+		return nil, nil
+	}
+
 	for i := range desired.Namespaces {
 		namespace := &desired.Namespaces[i]
 		if namespace.Name != env {
@@ -475,20 +484,27 @@ func dbClientRole(in *Inputs, desired *Desired, env string) (builder.Clause, err
 			}
 
 			if !slices.ContainsFunc(issuing.CredentialRoles, func(r CredentialRole) bool { return r.Name == in.PKI.DBClientRole }) {
-				return builder.Clause{}, fmt.Errorf("estate: %s: the PKI contract declares no %s credential role on the %s trust domain",
+				return nil, fmt.Errorf("estate: %s: the PKI contract declares no %s credential role on the %s trust domain",
 					env, in.PKI.DBClientRole, in.PKI.Private)
 			}
 
-			return builder.Sign(issuing.Mount, in.PKI.DBClientRole), nil
+			clause := builder.Sign(issuing.Mount, in.PKI.DBClientRole)
+
+			return &clause, nil
 		}
 	}
 
-	return builder.Clause{}, fmt.Errorf("estate: %s has no private issuing CA to sign database clients with", env)
+	return nil, fmt.Errorf("estate: %s has no private issuing CA to sign database clients with", env)
 }
 
-// credentialSign is the clause that signs with a credential role of the
-// environment's private issuing CA, and whether the contract declares it.
-func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Clause, bool) {
+// credentialSign is the clauses that sign with a credential role of the
+// environment's own issuing CAs (the domains that live in root), one per
+// domain that declares it: none when the contract declares it nowhere
+// there. A party's domain declares its own in its own namespace
+// ([configureVendors]).
+func credentialSign(desired *Desired, env, role string) []builder.Clause {
+	var out []builder.Clause
+
 	for i := range desired.Namespaces {
 		namespace := &desired.Namespaces[i]
 		if namespace.Name != env {
@@ -497,17 +513,44 @@ func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Cla
 
 		for j := range namespace.IssuingCAs {
 			issuing := &namespace.IssuingCAs[j]
-			if issuing.TrustDomain != in.PKI.Private {
-				continue
-			}
 
 			if slices.ContainsFunc(issuing.CredentialRoles, func(r CredentialRole) bool { return r.Name == role }) {
-				return builder.Sign(issuing.Mount, role), true
+				out = append(out, builder.Sign(issuing.Mount, role))
 			}
 		}
 	}
 
-	return builder.Clause{}, false
+	return out
+}
+
+// levelRole is one level group of a project's database and the credential
+// role it signs with.
+type levelRole struct {
+	project, level, group, role string
+}
+
+// dbLevelRoles are the project's level groups in one environment that hold a
+// policy, each with its role: {PKI.DBProjectRole}-{project}-{level}, or
+// {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level} for a project
+// with a catalog row ([Inputs.ProjectCatalog], [Inputs.dbRoleName]); none
+// where the estate declares no such role. The group is Groups.Name's for the
+// project as it is named in Projects, with or without a row.
+func dbLevelRoles(in *Inputs, env, project string) []levelRole {
+	var out []levelRole
+
+	for _, level := range in.Groups.DBLevels {
+		group := in.Groups.Name(env, project, level)
+		if !in.Groups.Holds(group) || in.PKI.DBProjectRole == "" {
+			continue
+		}
+
+		out = append(out, levelRole{
+			project: project, level: level, group: group,
+			role: in.dbRoleName(project, level),
+		})
+	}
+
+	return out
 }
 
 // groupGrants are the groups people hold in one environment.
@@ -525,14 +568,20 @@ func credentialSign(in *Inputs, desired *Desired, env, role string) (builder.Cla
 // The database client role admits the UNION of the environment's client
 // group and every project's DBA group, on the one sign path, for whichever
 // of those groups hold a policy (Groups.Holds): the certificate names only
-// its holder, and each database maps its own holders.
+// its holder, and each database maps its own holders. An estate with no
+// client role (dbClient nil, PKI.DBClientRole empty) grants neither group:
+// the DBA groups then have no signing grant at all, and the level groups
+// below are the people's way to a database credential.
 //
 // A project's level groups ({env}:{project}:{level}, Groups.DBLevels) each
-// sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level},
-// whose pinned OU names the database role the certificate opens. Only
+// sign with ONE role of their own, {PKI.DBProjectRole}-{project}-{level}
+// (with a catalog row, {PKI.DBProjectRole}-{vendor}-{product}-{customer}-
+// {level}), whose pinned OU names the database role the certificate opens. Only
 // where the contract declares that role: a project without it has no such
-// group grant. They do not depend on the DBA group.
-func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(role string) (builder.Clause, bool)) []builder.Grant {
+// group grant. They do not depend on the DBA group. The role is the
+// project's wherever a domain declares it: in root's environment namespace
+// here, in a party's namespace by [configureVendors].
+func groupGrants(in *Inputs, env string, dbClient *builder.Clause, signs func(role string) []builder.Clause) []builder.Grant {
 	groups := &in.Groups
 	grants := []builder.Grant{{Name: groups.Name(env, groups.OpenBAO, groups.Writer), Access: builder.Access{builder.Write("")}}}
 
@@ -553,23 +602,18 @@ func groupGrants(in *Inputs, env string, dbClient builder.Clause, signs func(rol
 	// The environment's client group and each project's DBA group sign the
 	// database client role only where they hold a policy at all; an estate
 	// that retired them has no such grant.
-	if group := groups.Name(env, groups.Database, groups.DatabaseClient); groups.Holds(group) {
-		grants = append(grants, builder.Grant{Name: group, Access: builder.Access{dbClient}})
+	if group := groups.Name(env, groups.Database, groups.DatabaseClient); dbClient != nil && groups.Holds(group) {
+		grants = append(grants, builder.Grant{Name: group, Access: builder.Access{*dbClient}})
 	}
 
 	for _, project := range projectsIn(in.Projects, env) {
-		if dba := groups.Name(env, project, groups.DBA); groups.Holds(dba) {
-			grants = append(grants, builder.Grant{Name: dba, Access: builder.Access{dbClient}})
+		if dba := groups.Name(env, project, groups.DBA); dbClient != nil && groups.Holds(dba) {
+			grants = append(grants, builder.Grant{Name: dba, Access: builder.Access{*dbClient}})
 		}
 
-		for _, level := range groups.DBLevels {
-			group := groups.Name(env, project, level)
-			if !groups.Holds(group) || in.PKI.DBProjectRole == "" {
-				continue
-			}
-
-			if clause, ok := signs(fmt.Sprintf("%s-%s-%s", in.PKI.DBProjectRole, project, level)); ok {
-				grants = append(grants, builder.Grant{Name: group, Access: builder.Access{clause}})
+		for _, level := range dbLevelRoles(in, env, project) {
+			if clauses := signs(level.role); len(clauses) > 0 {
+				grants = append(grants, builder.Grant{Name: level.group, Access: builder.Access(clauses)})
 			}
 		}
 	}
@@ -643,12 +687,18 @@ func job(in *Inputs, j Job, access builder.Access) builder.Workload {
 // canary, the authority of every mount whose chain is trusted, and on the
 // private domain's issuing mounts the certificates and the restore role it
 // issues from.
+//
+// The policy lives in root, where the restore check logs in. A domain
+// intermediate in a party's own namespace is read from there by OpenBAO's
+// namespaced path, `<namespace>/<mount>/...`, as the environments' issuing
+// CAs are; never as a root mount of the same name, which is no mount at
+// all.
 func restoreCheckAccess(in *Inputs, desired *Desired) builder.Access {
 	access := builder.Access{builder.Rules(builder.NamespacesRule())}
 
 	for i := range desired.PKI.Domains {
 		domain := &desired.PKI.Domains[i]
-		access = append(access, builder.CA("", domain.Mount, domain.IssuerName))
+		access = append(access, builder.CA(domain.Namespace, domain.Mount, domain.IssuerName))
 	}
 
 	for i := range desired.Namespaces {

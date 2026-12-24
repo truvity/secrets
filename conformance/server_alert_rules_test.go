@@ -13,15 +13,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const serverMetricsCase = "../tests/cases/openbao-ops/server-metrics/values.yaml"
+const (
+	serverMetricsCase           = "../tests/cases/openbao-ops/server-metrics/values.yaml"
+	serverMetricsTransitionCase = "../tests/cases/openbao-ops/server-metrics-transition/values.yaml"
+)
 
-// renderServerRules renders openbao-ops's server alerts in one format and
-// returns the Prometheus rules file the render carries.
-func renderServerRules(t *testing.T, format string) string {
+// renderServerRulesFor renders openbao-ops's server alerts for one case's
+// values in one format and returns the Prometheus rules file the render
+// carries.
+func renderServerRulesFor(t *testing.T, values, format string) string {
 	t.Helper()
 
 	out, err := exec.Command(tool(t, "helm"), "template", "ops", opsChart,
-		"--namespace", "default", "-f", serverMetricsCase,
+		"--namespace", "default", "-f", values,
 		"--set", "serverMetrics.alerts.format="+format).CombinedOutput()
 	require.NoError(t, err, string(out))
 
@@ -34,15 +38,17 @@ func renderServerRules(t *testing.T, format string) string {
 func TestServerAlertRulesParse(t *testing.T) {
 	promtool := tool(t, "promtool")
 
-	for _, format := range []string{"vmrule", "prometheusrule", "configmap"} {
-		t.Run(format, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), "rules.yaml")
-			require.NoError(t, os.WriteFile(file, []byte(renderServerRules(t, format)), 0o600))
+	for _, values := range []string{serverMetricsCase, serverMetricsTransitionCase} {
+		for _, format := range []string{"vmrule", "prometheusrule", "configmap"} {
+			t.Run(filepath.Base(filepath.Dir(values))+"/"+format, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "rules.yaml")
+				require.NoError(t, os.WriteFile(file, []byte(renderServerRulesFor(t, values, format)), 0o600))
 
-			checked, err := exec.Command(promtool, "check", "rules", file).CombinedOutput()
-			require.NoError(t, err, "promtool refused the rules:\n%s", checked)
-			assert.Contains(t, string(checked), "SUCCESS")
-		})
+				checked, err := exec.Command(promtool, "check", "rules", file).CombinedOutput()
+				require.NoError(t, err, "promtool refused the rules:\n%s", checked)
+				assert.Contains(t, string(checked), "SUCCESS")
+			})
+		}
 	}
 }
 
@@ -51,15 +57,32 @@ func TestServerAlertRulesParse(t *testing.T) {
 // the series that should fire it, with its labels and text, and a healthy
 // cluster fires none.
 func TestServerAlertRulesBehave(t *testing.T) {
+	runServerAlertTests(t, serverMetricsCase, "openbao-server-alerts.test.yaml")
+}
+
+// TestServerAlertRulesBehaveDuringTransition runs the promtool unit tests for
+// a listener certificate move against the rules of the case that enables the
+// transition scrape: every pod is scrapable by exactly one of the two jobs,
+// so a pod counts as down only when neither reaches it, and a pod both reach
+// counts once.
+func TestServerAlertRulesBehaveDuringTransition(t *testing.T) {
+	runServerAlertTests(t, serverMetricsTransitionCase, "openbao-server-alerts-transition.test.yaml")
+}
+
+// runServerAlertTests renders the case's rules and runs one promtool test
+// file of tests/promtool against them.
+func runServerAlertTests(t *testing.T, values, testFile string) {
+	t.Helper()
+
 	promtool := tool(t, "promtool")
 	dir := t.TempDir()
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "rules.yaml"), []byte(renderServerRules(t, "prometheusrule")), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rules.yaml"), []byte(renderServerRulesFor(t, values, "prometheusrule")), 0o600))
 
-	tests, err := os.ReadFile("../tests/promtool/openbao-server-alerts.test.yaml")
+	tests, err := os.ReadFile(filepath.Join("../tests/promtool", testFile))
 	require.NoError(t, err)
 
-	file := filepath.Join(dir, "openbao-server-alerts.test.yaml")
+	file := filepath.Join(dir, testFile)
 	require.NoError(t, os.WriteFile(file, tests, 0o600))
 
 	out, err := exec.Command(promtool, "test", "rules", file).CombinedOutput()

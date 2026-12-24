@@ -2,6 +2,7 @@ package estate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -64,10 +65,15 @@ type (
 	}
 
 	// DomainAuthority is one trust domain's intermediate: the first CA under
-	// the root, in a root-namespace mount, carrying the name constraint when
-	// its domain has one.
+	// the root, in a mount of the root namespace or of its party's own
+	// namespace, carrying the name constraint when its domain has one.
 	DomainAuthority struct {
-		TrustDomain      string   `yaml:"trustDomain"`
+		TrustDomain string `yaml:"trustDomain"`
+		// Namespace is the domain's party namespace
+		// (pki.DNSTrustDomain.Namespace), empty for a domain in root: Mount
+		// is a mount of that namespace, and a policy in root names its
+		// paths `<namespace>/<mount>/...`.
+		Namespace        string   `yaml:"namespace,omitempty"`
 		Mount            string   `yaml:"mount"`
 		IssuerName       string   `yaml:"issuerName"`
 		CommonName       string   `yaml:"commonName"`
@@ -180,7 +186,7 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 		environments = append(environments, environment)
 	}
 
-	derivation, err := contract.DeriveWith(environments, pki.DeriveOptions{PendingDomains: in.PendingDomains})
+	derivation, err := contract.DeriveWith(environments, pki.DeriveOptions{PendingDomains: in.PendingDomains, ImportedDomains: in.ImportedDomains})
 	if err != nil {
 		return nil, fmt.Errorf("estate: %w", err)
 	}
@@ -188,7 +194,9 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 	desired.derivation = derivation
 	desired.identityIssuers = map[string]string{}
 
-	if identity := contract.URITrustDomain(in.Identity); identity != nil {
+	// The first identity domain's resources keep their legacy names
+	// (LegacyResourceNames); a further one's were never named otherwise.
+	if identity := firstIdentity(in); identity != nil {
 		for _, environment := range identity.Environments {
 			desired.identityIssuers[environment] = identity.EnvironmentCAIssuerName(environment)
 		}
@@ -209,6 +217,7 @@ func configurePrivatePKI(desired *Desired, inputs *Inputs, clusters []Cluster) (
 
 		desired.PKI.Domains = append(desired.PKI.Domains, DomainAuthority{
 			TrustDomain:         domain.Domain,
+			Namespace:           domain.Namespace,
 			Mount:               domain.Mount,
 			IssuerName:          domain.Issuer,
 			CommonName:          domain.CommonName,
@@ -282,14 +291,27 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 	// The estate's own private, origin and identity domains stay in root:
 	// the restore check, the identity CAs and the origin names rest on
 	// them there. A party's further domains take namespaces of their own.
-	for _, name := range []string{in.Private, in.Origin, in.Identity} {
+	owned := []string{in.Private, in.Origin}
+	for _, identity := range in.IdentityDomains() {
+		owned = append(owned, identity.Name)
+	}
+
+	for _, name := range owned {
 		if namespace := vendorOf(contract, name); namespace != "" {
 			return fmt.Errorf("estate: trust domain %s is the estate's own (PKI.Private, Origin or Identity) and stays in root, not in namespace %s",
 				name, namespace)
 		}
 	}
 
+	if err := checkIdentityDomains(in); err != nil {
+		return err
+	}
+
 	if err := checkPendingDomains(in); err != nil {
+		return err
+	}
+
+	if err := checkSuccessorIssuers(in); err != nil {
 		return err
 	}
 
@@ -330,9 +352,67 @@ func checkPKIDomains(in *PKI, desired *Desired, clusters map[string]Cluster) err
 	return nil
 }
 
-// checkPendingDomains refuses a pending private or origin domain, and a
-// pending domain whose intermediate's artifact is committed: listing a
-// signed domain as pending would drop its issuing CAs, roles and logins.
+// checkIdentityDomains refuses identity domains the estate cannot build
+// apart: a further one (PKI.Identities) that names no URI trust domain of
+// the contract or no zone source, a domain named twice, and two that share
+// an issuing mount, where each environment's CA is bootstrapped as a mount
+// of its own. Nothing keeps their values apart: two domains may constrain
+// one environment's CA to the same SPIFFE trust domain (ADR 0010).
+func checkIdentityDomains(in *PKI) error {
+	seen := map[string]bool{}
+	mounts := map[string]string{}
+
+	for i, identity := range in.IdentityDomains() {
+		if seen[identity.Name] {
+			return fmt.Errorf("estate: identity domain %q is named twice (PKI.Identity and PKI.Identities)", identity.Name)
+		}
+
+		seen[identity.Name] = true
+
+		domain := in.Contract.URITrustDomain(identity.Name)
+		if domain == nil {
+			// PKI.Identity's name was never checked here: an estate whose
+			// contract lacks the domain builds as it did.
+			if i == 0 && in.Identity != "" {
+				continue
+			}
+
+			return fmt.Errorf("estate: identity domain %q is no uri trust domain of the contract", identity.Name)
+		}
+
+		if identity.Zone != ZoneSourcePrivate && identity.Zone != ZoneSourceZones {
+			return fmt.Errorf("estate: identity domain %s has zone source %q: it is %q or %q", identity.Name, identity.Zone, ZoneSourcePrivate, ZoneSourceZones)
+		}
+
+		mount := domain.IssuingMountPath()
+		if other, taken := mounts[mount]; taken {
+			return fmt.Errorf("estate: identity domains %s and %s share the issuing mount %s: each bootstraps its environment CAs in a mount of its own",
+				other, identity.Name, mount)
+		}
+
+		mounts[mount] = identity.Name
+	}
+
+	return nil
+}
+
+// firstIdentity is the first identity domain's contract entry: nil with
+// none, or when the contract has no such domain.
+func firstIdentity(in *PKI) *pki.URITrustDomain {
+	domains := in.IdentityDomains()
+	if len(domains) == 0 {
+		return nil
+	}
+
+	return in.Contract.URITrustDomain(domains[0].Name)
+}
+
+// checkPendingDomains refuses a pending private or origin domain, a pending
+// predecessor, and a pending domain whose intermediate's artifact is
+// committed: listing a signed domain as pending would drop its issuing CAs,
+// roles and logins. A predecessor is the live half of a rotation (ADR
+// 0010): re-pointing it and listing it as pending is the issuance outage
+// the successor exists to avoid.
 func checkPendingDomains(in *PKI) error {
 	if len(in.PendingDomains) == 0 {
 		return nil
@@ -343,10 +423,20 @@ func checkPendingDomains(in *PKI) error {
 			return fmt.Errorf("estate: trust domain %s cannot be pending: the private and origin domains are signed before anything else", name)
 		}
 
+		if successor := in.Contract.Successor(name); successor != nil {
+			return fmt.Errorf("estate: trust domain %s cannot be pending: it is the predecessor of %s and stays signed until it is removed; list %s as pending instead",
+				name, successor.Name, successor.Name)
+		}
+
 		// An unknown name is the derivation's to refuse.
 		domain := in.Contract.DNSTrustDomain(name)
 		if domain == nil {
 			continue
+		}
+
+		if domain.HasExternalRoot() {
+			return fmt.Errorf("estate: trust domain %s is under the external root %s: "+
+				"it is pending until its import verifies (PKI.ImportedDomains), never listed in PKI.PendingDomains", name, domain.ExternalRoot)
 		}
 
 		spec, err := in.Contract.DNSIntermediateSpec(name, domain.RootGeneration)
@@ -367,6 +457,29 @@ func checkPendingDomains(in *PKI) error {
 	return nil
 }
 
+// checkSuccessorIssuers refuses a successor domain whose cluster issuer is
+// its predecessor's: each has its own, so consumers switch from one to the
+// other environment by environment, and the predecessor's login keeps
+// signing through its own chain until then (ADR 0010).
+func checkSuccessorIssuers(in *PKI) error {
+	for i := range in.Contract.TrustDomains.DNS {
+		domain := &in.Contract.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" {
+			continue
+		}
+
+		issuer, ok := in.ClusterIssuers[domain.Name]
+		predecessorIssuer, predecessorOK := in.ClusterIssuers[domain.SuccessorOf]
+
+		if ok && predecessorOK && issuer == predecessorIssuer {
+			return fmt.Errorf("estate: trust domain %s has the cluster issuer %q of its predecessor %s: a successor has a cluster issuer of its own",
+				domain.Name, issuer, domain.SuccessorOf)
+		}
+	}
+
+	return nil
+}
+
 // pkiEnvironment is one environment's inputs to the library's derivation:
 // the zone each trust domain substitutes for {zone}, the names the origin
 // role may sign, and whether the environment's own identity CA is signed.
@@ -380,13 +493,8 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 		Name: cluster.Name,
 		Zones: map[string]string{
 			in.Private: privateZone,
-			// A workload's identity is a host in its environment's private
-			// zone.
-			in.Identity: privateZone,
 		},
-		Catalog: map[string][]string{
-			pki.CatalogKey(in.Origin, in.OriginRole): slices.Clone(cluster.OriginNames),
-		},
+		Catalog: originCatalog(in, cluster),
 	}
 
 	// The origin zone is needed only where the origin domain reaches.
@@ -403,13 +511,79 @@ func pkiEnvironment(in *PKI, cluster *Cluster) (pki.Environment, error) {
 		return pki.Environment{}, err
 	}
 
-	// Until an environment's own identity CA is signed it renders NOTHING of
-	// the identity domain: the bootstrap creates its mount and key alone.
-	if !in.Signed[cluster.Name] {
-		environment.PendingCAs = []string{in.Identity}
+	for _, identity := range in.IdentityDomains() {
+		// A workload's identity is a host in its environment's private
+		// zone, or in the domain's own zone of the cluster.
+		if identity.Zone != ZoneSourceZones {
+			environment.Zones[identity.Name] = privateZone
+		} else if in.reachesIdentity(identity.Name, cluster.Name) {
+			zone, err := identityZone(&identity, cluster)
+			if err != nil {
+				return pki.Environment{}, err
+			}
+
+			environment.Zones[identity.Name] = zone
+		}
+
+		// Until an environment's own identity CA is signed it renders
+		// NOTHING of the identity domain: the bootstrap creates its mount
+		// and key alone.
+		if !identity.Signed[cluster.Name] {
+			environment.PendingCAs = append(environment.PendingCAs, identity.Name)
+		}
 	}
 
 	return environment, nil
+}
+
+// originCatalog is the catalog the origin role draws its names from: the
+// cluster's origin names under the origin domain and, the same names, under
+// each successor of it (ADR 0010). A successor's origin role is the same
+// role at the same edge, so it may sign the same hosts; a successor of any
+// other domain is not given them. Each entry is its own copy.
+func originCatalog(in *PKI, cluster *Cluster) map[string][]string {
+	catalog := map[string][]string{
+		pki.CatalogKey(in.Origin, in.OriginRole): slices.Clone(cluster.OriginNames),
+	}
+
+	if in.Contract == nil {
+		return catalog
+	}
+
+	for i := range in.Contract.TrustDomains.DNS {
+		domain := &in.Contract.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" || domain.SuccessorOf != in.Origin {
+			continue
+		}
+
+		catalog[pki.CatalogKey(domain.Name, in.OriginRole)] = slices.Clone(cluster.OriginNames)
+	}
+
+	return catalog
+}
+
+// reachesIdentity reports whether a URI trust domain of the contract lists
+// the environment.
+func (in *PKI) reachesIdentity(name, environment string) bool {
+	domain := in.Contract.URITrustDomain(name)
+
+	return domain != nil && slices.Contains(domain.Environments, environment)
+}
+
+// identityZone is an identity domain's value for {zone} on one cluster:
+// the private zone, or the cluster's entry in Zones under the domain's
+// name.
+func identityZone(identity *IdentityDomain, cluster *Cluster) (string, error) {
+	zone := cluster.PrivateZone
+	if identity.Zone == ZoneSourceZones {
+		zone = cluster.Zones[identity.Name]
+	}
+
+	if strings.TrimSpace(zone) == "" {
+		return "", fmt.Errorf("estate: cluster %s has no %s zone", cluster.Name, identity.Name)
+	}
+
+	return zone, nil
 }
 
 // furtherZones adds to zones the zone of every DNS trust domain other than
@@ -427,7 +601,7 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 			continue
 		}
 
-		if slices.Contains(in.PendingDomains, domain.Name) {
+		if in.pending(domain) {
 			fed[domain.Name] = true
 
 			continue
@@ -442,6 +616,14 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 		fed[domain.Name] = true
 	}
 
+	// An identity domain whose zone source is the cluster's zones reads
+	// its own entry where it reaches.
+	for _, identity := range in.IdentityDomains() {
+		if identity.Zone == ZoneSourceZones && in.reachesIdentity(identity.Name, cluster.Name) {
+			fed[identity.Name] = true
+		}
+	}
+
 	names := make([]string, 0, len(cluster.Zones))
 	for name := range cluster.Zones {
 		names = append(names, name)
@@ -451,11 +633,22 @@ func furtherZones(in *PKI, cluster *Cluster, zones map[string]string) error {
 
 	for _, name := range names {
 		if !fed[name] {
-			return fmt.Errorf("estate: cluster %s has a zone for %q, which is not a further dns trust domain that reaches it", cluster.Name, name)
+			return fmt.Errorf("estate: cluster %s has a zone for %q, which is not a further dns trust domain or a zones-sourced identity domain that reaches it",
+				cluster.Name, name)
 		}
 	}
 
 	return nil
+}
+
+// pending reports whether a DNS domain renders as pending: listed in
+// PendingDomains, or under an external root and not verified this run.
+func (in *PKI) pending(domain *pki.DNSTrustDomain) bool {
+	if domain.HasExternalRoot() {
+		return !slices.Contains(in.ImportedDomains, domain.Name)
+	}
+
+	return slices.Contains(in.PendingDomains, domain.Name)
 }
 
 // configureIssuingCA records one derived issuing CA in its namespace's view,
@@ -555,10 +748,19 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 		path := authority.NamespacePath()
 
 		// A credential role signs a person's own request and reads its
-		// subject from a people's mount: a party's namespace holds none.
+		// subject from the roster login of its own namespace
+		// ([vendorRoster]): the party's `<vendor>/<env>`, where its
+		// issuing mount is.
 		if len(authority.CredentialRoles) > 0 {
-			return fmt.Errorf("estate: trust domain %s in namespace %s declares credential roles; a party's namespace signs no person's request",
-				authority.Domain, authority.Namespace)
+			mount := inputs.Roster.Door().Path
+
+			for j := range authority.CredentialRoles {
+				if subject := authority.CredentialRoles[j].SubjectMount; subject != mount {
+					return fmt.Errorf("estate: trust domain %s in namespace %s: credential role %s reads its subject from %q, "+
+						"but a party's roster login is the roster's own mount %q",
+						authority.Domain, authority.Namespace, authority.CredentialRoles[j].Name, subject, mount)
+				}
+			}
 		}
 
 		login, err := configureIssuingCA(inputs, at(path), authority)
@@ -567,6 +769,10 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 		}
 
 		desired.vendorLogins[path] = append(desired.vendorLogins[path], login)
+	}
+
+	if err := vendorRoster(desired, inputs); err != nil {
+		return err
 	}
 
 	// Each party's own namespace, then its children, in the order they
@@ -589,6 +795,65 @@ func configureVendors(desired *Desired, inputs *Inputs, derivation *pki.Derivati
 	}
 
 	desired.Vendors = ordered
+
+	return nil
+}
+
+// vendorRoster gives each party namespace `<vendor>/<env>` whose issuing
+// CAs declare credential roles the roster's login (the roster's people-and-
+// jobs door, the same mount and role as an environment's), and a group and
+// policy for each level group of a project that a role of that namespace
+// belongs to: {PKI.DBProjectRole}-{project}-{level} (or the per-customer
+// {PKI.DBProjectRole}-{vendor}-{product}-{customer}-{level}, see
+// [Inputs.ProjectCatalog]), signing in the
+// namespace that holds the role, as the environment's own level groups do
+// in theirs. The login must be in the signing namespace: a credential role
+// reads its subject from an auth mount of its own namespace.
+//
+// A namespace with no credential role gets nothing, so a party's view and
+// model without one are what they were. The shared client role
+// (PKI.DBClientRole) and the DBA groups stay with the private domain.
+func vendorRoster(desired *Desired, inputs *Inputs) error {
+	roster := inputs.Roster.Door()
+
+	declares := func(ca *IssuingCA, role string) bool {
+		return slices.ContainsFunc(ca.CredentialRoles, func(r CredentialRole) bool { return r.Name == role })
+	}
+
+	for i := range desired.Vendors {
+		namespace := &desired.Vendors[i]
+
+		_, env, nested := strings.Cut(namespace.Name, "/")
+		if !nested || !slices.ContainsFunc(namespace.IssuingCAs, func(ca IssuingCA) bool { return len(ca.CredentialRoles) > 0 }) {
+			continue
+		}
+
+		access := map[string]builder.Access{}
+
+		for _, project := range projectsIn(inputs.Projects, env) {
+			for _, level := range dbLevelRoles(inputs, env, project) {
+				for j := range namespace.IssuingCAs {
+					if declares(&namespace.IssuingCAs[j], level.role) {
+						access[level.group] = append(access[level.group], builder.Sign(namespace.IssuingCAs[j].Mount, level.role))
+					}
+				}
+			}
+		}
+
+		view := namespace
+		view.Auth = []model.JWTMount{{Path: roster.Path, DiscoveryURL: roster.DiscoveryURL, Roles: roster.Roles}}
+
+		for _, group := range slices.Sorted(maps.Keys(access)) {
+			rules, err := access[group].Rules("")
+			if err != nil {
+				return fmt.Errorf("estate: %s: group %s: %w", namespace.Name, group, err)
+			}
+
+			policy, grant := inputs.Roster.JobGrant(group, rules...)
+			view.Policies = append(view.Policies, policy)
+			view.Groups = append(view.Groups, grant)
+		}
+	}
 
 	return nil
 }

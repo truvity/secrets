@@ -1,0 +1,10 @@
+# The metrics scrape verifies its own TLS server name: the PodMonitor takes
+# serverMetrics.podMonitor.tlsServerName, not server.tlsServerName, so the
+# ops jobs can move to a new name while the metrics listener still serves the
+# old name's certificate. The jobs keep verifying server.tlsServerName.
+server:
+  tlsServerName: openbao.example.internal
+serverMetrics:
+  enabled: true
+  podMonitor:
+    tlsServerName: openbao-old.example.internal

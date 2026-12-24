@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -66,6 +67,10 @@ func (c *Contract) Validate() error {
 		}
 	}
 
+	if err := c.successorsValid(); err != nil {
+		return err
+	}
+
 	if err := c.TrustDomains.dnsApart(); err != nil {
 		return err
 	}
@@ -99,10 +104,22 @@ func (c *Contract) Validate() error {
 			}
 
 			owner := "trustDomains.uri[" + domain.Name + "].environmentCA issuer for " + environment
-			if err := claimName(usedNames, domain.EnvironmentCAIssuerName(environment), owner); err != nil {
+			issuer := domain.EnvironmentCAIssuerName(environment)
+
+			// The generation an issuer name carries is the domain's own,
+			// known only now: the name it makes must still be one.
+			if !isDNSName(issuer) {
+				return fmt.Errorf("pki: %s is %q, which is no DNS-safe issuer name", owner, issuer)
+			}
+
+			if err := claimName(usedNames, issuer, owner); err != nil {
 				return err
 			}
 		}
+	}
+
+	if err := c.artifactsApart(); err != nil {
+		return err
 	}
 
 	for i := range c.Generations {
@@ -129,13 +146,18 @@ func (c *Contract) Validate() error {
 		return err
 	}
 
+	if err := c.externalRootsValid(generationLifetimes); err != nil {
+		return err
+	}
+
 	// A leaf is only as good as the trust of whatever verifies it. A
 	// domain that RequireTrusted authored must have its active
 	// generation in the trust bundle, or every leaf it signs is
-	// worthless to that verifier even while the mount looks healthy.
+	// worthless to that verifier even while the mount looks healthy. An
+	// external root is in the bundle by being listed at all.
 	for i := range c.TrustDomains.DNS {
 		domain := &c.TrustDomains.DNS[i]
-		if domain.RequireTrusted && !slices.Contains(c.Migration.TrustedGenerations, domain.RootGeneration) {
+		if domain.RequireTrusted && domain.ExternalRoot == "" && !slices.Contains(c.Migration.TrustedGenerations, domain.RootGeneration) {
 			return fmt.Errorf(
 				"pki: trustDomains.dns[%s].rootGeneration %q is not in migration.trustedGenerations, but the domain requires it",
 				domain.Name, domain.RootGeneration)
@@ -143,6 +165,69 @@ func (c *Contract) Validate() error {
 	}
 
 	return c.activeRootsTrusted()
+}
+
+// artifactsApart refuses two ceremony artifacts the contract declares at one
+// file name: a root, a domain intermediate, and every root-signed
+// environment CA. The default names never meet; an environment CA's
+// artifactPattern can, when two URI domains author the same pattern without
+// "{generation}", or a pattern spells another artifact's name. One file
+// cannot hold two certificates: the second ceremony would find the first's
+// artifact and sign nothing.
+func (c *Contract) artifactsApart() error {
+	owners := map[string]string{}
+
+	claim := func(name, owner string) error {
+		if existing, taken := owners[name]; taken {
+			return fmt.Errorf("pki: artifact %q is declared by both %s and %s: every ceremony artifact needs a file of its own", name, existing, owner)
+		}
+
+		owners[name] = owner
+
+		return nil
+	}
+
+	for i := range c.Generations {
+		if err := claim(RootArtifactName(c.Generations[i].ID), "rootGenerations["+c.Generations[i].ID+"]"); err != nil {
+			return err
+		}
+	}
+
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.ExternalRoot != "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].domainIntermediate"
+		if err := claim(IntermediateArtifactName(domain.RootGeneration, domain.Name, ""), path); err != nil {
+			return err
+		}
+	}
+
+	for i := range c.TrustDomains.URI {
+		domain := &c.TrustDomains.URI[i]
+		path := "trustDomains.uri[" + domain.Name + "]"
+
+		if domain.hasSharedIntermediate() {
+			if err := claim(IntermediateArtifactName(domain.RootGeneration, domain.Name, ""), path+".domainIntermediate"); err != nil {
+				return err
+			}
+		}
+
+		for _, environment := range domain.Environments {
+			if !domain.IsRootSigned(environment) {
+				continue
+			}
+
+			name := domain.EnvironmentCAArtifactName(domain.RootGeneration, environment)
+			if err := claim(name, path+".environmentCA artifact for "+environment); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func (c *Contract) hasTrustDomains() bool {
@@ -284,6 +369,12 @@ func (c *Contract) defaultRootGenerations() error {
 
 	for i := range c.TrustDomains.DNS {
 		domain := &c.TrustDomains.DNS[i]
+		// A domain under an external root names no generation, and gets
+		// none: rootGeneration beside externalRoot is refused.
+		if domain.ExternalRoot != "" {
+			continue
+		}
+
 		if err := fill("trustDomains.dns["+domain.Name+"]", &domain.RootGeneration); err != nil {
 			return err
 		}
@@ -389,9 +480,27 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 		return fmt.Errorf("pki: %s.suffix %q is not a lower-case DNS name", path, d.Suffix)
 	}
 
-	rootLifetime, rootMaxPathLen, err := checkGenerationRef(path, d.RootGeneration, generations)
-	if err != nil {
-		return err
+	// Under an external root, its lifetime and path length are the
+	// certificate's, read only when the imported intermediate is verified
+	// against it ([Contract.VerifyImported]): here the chain below the
+	// domain intermediate is ordered, and its path length is bounded.
+	rootLifetime, rootMaxPathLen := time.Duration(math.MaxInt64), externalPathLen
+
+	if d.ExternalRoot != "" {
+		if d.RootGeneration != "" {
+			return fmt.Errorf("pki: %s sets both rootGeneration %q and externalRoot %q: a domain is declared under one root", path, d.RootGeneration, d.ExternalRoot)
+		}
+
+		if d.Namespace == "" {
+			return fmt.Errorf("pki: %s.externalRoot needs a namespace: the party imports the intermediate through its own namespace's login", path)
+		}
+	} else {
+		var err error
+
+		rootLifetime, rootMaxPathLen, err = checkGenerationRef(path, d.RootGeneration, generations)
+		if err != nil {
+			return err
+		}
 	}
 
 	if err := validateDomainNamespace(path, d.Namespace); err != nil {
@@ -426,7 +535,114 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 		return err
 	}
 
-	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, global, leafDefault, leafMaximum)
+	return validateCredentialRoles(path+".credentialRoles", d.CredentialRoles, d.Roles, d.Environments, global, leafDefault, leafMaximum)
+}
+
+// externalPathLen stands for the path length of an external root, which
+// validation does not read.
+const externalPathLen = -1
+
+// externalRootsValid refuses a domain's externalRoot that names no
+// migration.trustedExternal entry, or names an authored generation (which
+// is declared with rootGeneration).
+func (c *Contract) externalRootsValid(generations map[string]generationInfo) error {
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.ExternalRoot == "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].externalRoot"
+
+		if _, authored := generations[domain.ExternalRoot]; authored {
+			return fmt.Errorf("pki: %s %q is an authored root generation: declare the domain under it with rootGeneration", path, domain.ExternalRoot)
+		}
+
+		if c.TrustedExternalRoot(domain.ExternalRoot) == nil {
+			return fmt.Errorf("pki: %s %q is no migration.trustedExternal root", path, domain.ExternalRoot)
+		}
+	}
+
+	return nil
+}
+
+// successorsValid checks every DNS domain that declares itself a successor
+// ([DNSTrustDomain.SuccessorOf], ADR 0010): it names another DNS domain of
+// the contract, one that is not a successor itself and has no other
+// successor; its suffix and name-constraint entries equal the
+// predecessor's, so the pair can sign exactly the names one could; and
+// neither of its mounts is the predecessor's, so the two chains never share
+// a default issuer, URLs or a CRL. Its own name and its intermediate's
+// issuer name are distinct from the predecessor's as every domain's are
+// ([claimName]); its issuing CAs' issuer names follow from the latter.
+func (c *Contract) successorsValid() error {
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+		if domain.SuccessorOf == "" {
+			continue
+		}
+
+		path := "trustDomains.dns[" + domain.Name + "].successorOf"
+
+		if domain.SuccessorOf == domain.Name {
+			return fmt.Errorf("pki: %s names the domain itself", path)
+		}
+
+		predecessor := c.DNSTrustDomain(domain.SuccessorOf)
+		if predecessor == nil {
+			if c.URITrustDomain(domain.SuccessorOf) != nil {
+				return fmt.Errorf("pki: %s %q is a uri trust domain: a dns domain succeeds a dns domain only", path, domain.SuccessorOf)
+			}
+
+			return fmt.Errorf("pki: %s %q is no dns trust domain of the contract", path, domain.SuccessorOf)
+		}
+
+		if predecessor.SuccessorOf != "" {
+			return fmt.Errorf("pki: %s %q is itself the successor of %s: a successor has no successor until its own predecessor is removed",
+				path, predecessor.Name, predecessor.SuccessorOf)
+		}
+
+		for j := range c.TrustDomains.DNS {
+			other := &c.TrustDomains.DNS[j]
+			if j != i && other.SuccessorOf == domain.SuccessorOf {
+				return fmt.Errorf("pki: %s and %s both succeed %s: one rotation at a time per domain",
+					domain.Name, other.Name, predecessor.Name)
+			}
+		}
+
+		if domain.Suffix != predecessor.Suffix {
+			return fmt.Errorf("pki: trustDomains.dns[%s].suffix %q differs from its predecessor %s's %q: a successor's suffix equals it",
+				domain.Name, domain.Suffix, predecessor.Name, predecessor.Suffix)
+		}
+
+		if !sameNames(domain.DomainIntermediate.PermittedDNSDomains, predecessor.DomainIntermediate.PermittedDNSDomains) {
+			return fmt.Errorf("pki: trustDomains.dns[%s].domainIntermediate.permittedDnsDomains %v differs from its predecessor %s's %v: "+
+				"a successor's name constraint equals it, neither wider nor narrower",
+				domain.Name, domain.DomainIntermediate.PermittedDNSDomains, predecessor.Name, predecessor.DomainIntermediate.PermittedDNSDomains)
+		}
+
+		if domain.DomainMountPath() == predecessor.DomainMountPath() {
+			return fmt.Errorf("pki: trustDomains.dns[%s] shares its domain mount %s with its predecessor %s: a successor has mounts of its own",
+				domain.Name, domain.DomainMountPath(), predecessor.Name)
+		}
+
+		if domain.IssuingMountPath() == predecessor.IssuingMountPath() {
+			return fmt.Errorf("pki: trustDomains.dns[%s] shares its issuing mount %s with its predecessor %s: a successor has mounts of its own",
+				domain.Name, domain.IssuingMountPath(), predecessor.Name)
+		}
+	}
+
+	return nil
+}
+
+// sameNames reports whether two lists of DNS names hold the same names,
+// in any order.
+func sameNames(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
 // dnsApart refuses two DNS trust domains whose names overlap: a suffix, or
@@ -435,12 +651,19 @@ func (d *DNSTrustDomain) validate(global Global, generations map[string]generati
 // catalog names, no role of one domain signs a name under another's. The
 // chain of an unconstrained domain carries no constraint at all: its roles
 // are its only fence.
+//
+// A declared predecessor and successor are the one pair it admits: their
+// names are equal by [Contract.successorsValid], and every third domain is
+// still kept apart from both.
 func (t TrustDomains) dnsApart() error {
 	for i := range t.DNS {
 		a := &t.DNS[i]
 
 		for j := i + 1; j < len(t.DNS); j++ {
 			b := &t.DNS[j]
+			if declaredPair(a, b) {
+				continue
+			}
 
 			for _, x := range a.names() {
 				for _, y := range b.names() {
@@ -485,13 +708,22 @@ func (t TrustDomains) rolesApart() error {
 
 // otherDomainName reports the first DNS domain other than own, and its
 // suffix or constraint entry, that name (a leading "*." dropped) is equal
-// to, under or above.
+// to, under or above. own's declared predecessor or successor is not
+// another domain here: the pair signs the same names, as one domain would.
 func (t TrustDomains) otherDomainName(own, name string) (string, string, bool) {
 	name = strings.TrimPrefix(name, "*.")
 
+	var ownDomain *DNSTrustDomain
+
+	for i := range t.DNS {
+		if t.DNS[i].Name == own {
+			ownDomain = &t.DNS[i]
+		}
+	}
+
 	for i := range t.DNS {
 		other := &t.DNS[i]
-		if other.Name == own {
+		if other.Name == own || (ownDomain != nil && declaredPair(ownDomain, other)) {
 			continue
 		}
 
@@ -558,7 +790,13 @@ func (d DomainIntermediate) validate(path string, global Global, suffix string, 
 		return fmt.Errorf("pki: %s.keyCurve must be %q (global.keyCurve), got %q", path, global.KeyCurve, d.KeyCurve)
 	}
 
-	if d.MaxPathLen < 0 || d.MaxPathLen != rootMaxPathLen-1 {
+	if rootMaxPathLen == externalPathLen {
+		// The root's own bound is checked on the certificate; here, each
+		// environment's issuing CA needs a level below the intermediate.
+		if d.MaxPathLen < 1 {
+			return fmt.Errorf("pki: %s.maxPathLen must be 1 or more: each environment's issuing CA is signed below it", path)
+		}
+	} else if d.MaxPathLen < 0 || d.MaxPathLen != rootMaxPathLen-1 {
 		return fmt.Errorf(
 			"pki: %s.maxPathLen must be %d (one less than its root generation's %d): a domain intermediate spends exactly one level of the root's budget",
 			path, rootMaxPathLen-1, rootMaxPathLen,
@@ -790,7 +1028,7 @@ func (ca EnvironmentCA) validate(path string, global Global, ceiling int, shared
 			)
 		}
 
-		if !isDNSName(strings.ReplaceAll(ca.IssuerNamePattern, "{environment}", "environment")) {
+		if !isDNSName(expandEnvironmentCAPattern(ca.IssuerNamePattern, "generation", "environment")) {
 			return fmt.Errorf("pki: %s.issuerNamePattern %q must be a DNS-safe issuer name", path, ca.IssuerNamePattern)
 		}
 	}
@@ -1333,8 +1571,13 @@ func (p Placement) validate(path string) error {
 // validateCredentialRoles checks the roles that sign a caller's own CSR:
 // each names the mount its subject is read from, is usable, is short and
 // never renewed, and does not share a name with a leaf role (they sit on the
-// same mount).
-func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []LeafRole, global Global, leafDefault, leafMaximum time.Duration) error {
+// same mount). A role that lists environments lists at least one, each once
+// and each one the domain reaches (domainEnvironments, when the domain lists
+// any; the estate's own are known only to the derivation, which checks them).
+func validateCredentialRoles(
+	path string, roles []CredentialRole, leafRoles []LeafRole, domainEnvironments []string,
+	global Global, leafDefault, leafMaximum time.Duration,
+) error {
 	seen := map[string]struct{}{}
 
 	for i := range leafRoles {
@@ -1363,6 +1606,10 @@ func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []Le
 			return fmt.Errorf("pki: %s.usage must allow server or client use", rolePath)
 		}
 
+		if err := validateCredentialRoleEnvironments(rolePath, role.Environments, domainEnvironments); err != nil {
+			return err
+		}
+
 		for _, validation := range role.CNValidations {
 			if validation != model.CNValidationEmail && validation != model.CNValidationHostname {
 				return fmt.Errorf("pki: %s.cnValidations %q is not one of %s, %s", rolePath, validation, model.CNValidationEmail, model.CNValidationHostname)
@@ -1383,6 +1630,31 @@ func validateCredentialRoles(path string, roles []CredentialRole, leafRoles []Le
 
 		if err := role.Lifetimes.validate(rolePath+".lifetimes", leafDefault, leafMaximum); err != nil {
 			return err
+		}
+	}
+
+	return nil
+}
+
+// validateCredentialRoleEnvironments checks a credential role's environments
+// list: left out, every environment of the domain; stated, at least one,
+// bare, each once, and each among the domain's own when it lists any.
+func validateCredentialRoleEnvironments(rolePath string, environments, domainEnvironments []string) error {
+	if environments != nil && len(environments) == 0 {
+		return fmt.Errorf("pki: %s.environments is empty: leave it out to reach every environment of the domain, or name at least one", rolePath)
+	}
+
+	if _, err := validateEnvironments(rolePath, environments); err != nil {
+		return err
+	}
+
+	if len(domainEnvironments) == 0 {
+		return nil
+	}
+
+	for i, environment := range environments {
+		if !slices.Contains(domainEnvironments, environment) {
+			return fmt.Errorf("pki: %s.environments[%d] %q is not an environment of the domain %v", rolePath, i, environment, domainEnvironments)
 		}
 	}
 

@@ -6,6 +6,8 @@ import (
 	"github.com/truvity/secrets/pkg/builder"
 )
 
+var dbClient = builder.Sign("pki", "db-client")
+
 func TestGroupGrantsProjectLevels(t *testing.T) {
 	in := &Inputs{
 		Projects: map[string][]string{"dms": {"devel"}},
@@ -23,8 +25,12 @@ func TestGroupGrantsProjectLevels(t *testing.T) {
 
 	// Only the roles the contract declares get a grant.
 	declared := map[string]bool{"db-dms-admin": true, "db-dms-read": true}
-	grants := groupGrants(in, "devel", builder.Sign("pki", "db-client"), func(role string) (builder.Clause, bool) {
-		return builder.Sign("pki", role), declared[role]
+	grants := groupGrants(in, "devel", &dbClient, func(role string) []builder.Clause {
+		if !declared[role] {
+			return nil
+		}
+
+		return []builder.Clause{builder.Sign("pki", role)}
 	})
 
 	have := map[string]bool{}
@@ -62,8 +68,8 @@ func TestGroupGrantsLevelsWithoutDBA(t *testing.T) {
 		PKI: PKI{DBProjectRole: "db"},
 	}
 
-	grants := groupGrants(in, "devel", builder.Sign("pki", "db-client"), func(role string) (builder.Clause, bool) {
-		return builder.Sign("pki", role), true
+	grants := groupGrants(in, "devel", &dbClient, func(role string) []builder.Clause {
+		return []builder.Clause{builder.Sign("pki", role)}
 	})
 
 	have := map[string]bool{}

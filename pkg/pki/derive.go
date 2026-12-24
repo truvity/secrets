@@ -71,8 +71,13 @@ type (
 		PermittedURIDomains []string
 		// External marks a CA signed outside OpenBAO, by the root: its
 		// certificate is the committed ceremony artifact at ArtifactPath.
-		// Every other authority is signed inside OpenBAO by SignedBy.
+		// Imported marks a domain intermediate signed under an external
+		// root and imported into its mount by the party that holds that
+		// root ([DNSTrustDomain.ExternalRoot]): nothing is committed and
+		// ArtifactPath is empty. Every other authority is signed inside
+		// OpenBAO by SignedBy.
 		External     bool
+		Imported     bool `yaml:",omitempty"`
 		SignedBy     *model.IssuerRef
 		ArtifactPath string
 		// Roles are the leaf roles on this authority (Issuer filled),
@@ -96,7 +101,9 @@ type (
 		// environment in the order the environments were given.
 		Issuing []Authority
 		// Pending are the DNS domain intermediates the root has not signed
-		// yet ([DeriveOptions.PendingDomains]), in authored order.
+		// yet ([DeriveOptions.PendingDomains]), and the domains under an
+		// external root whose import is not verified
+		// ([DeriveOptions.ImportedDomains]), in authored order.
 		Pending []PendingIntermediate
 	}
 
@@ -111,6 +118,15 @@ type (
 		// are made from. Leave a domain out once its artifact is committed:
 		// it then derives in full, under the same names.
 		PendingDomains []string
+		// ImportedDomains names the DNS trust domains under an external root
+		// ([DNSTrustDomain.ExternalRoot]) whose imported intermediate a run
+		// read back from the server and verified ([Contract.VerifyImported])
+		// before deriving. Such a domain derives in full, its intermediate an
+		// imported issuer; a domain under an external root that is not named
+		// here is pending, as a domain of PendingDomains is. Its state is read
+		// from the server, never authored, so PendingDomains does not name
+		// it.
+		ImportedDomains []string
 	}
 
 	// PendingIntermediate is a DNS domain intermediate the root has not
@@ -167,7 +183,14 @@ func (c *Contract) Derive(environments []Environment) (*Derivation, error) {
 // the environment does not have, a zone outside its own domain, two
 // environments whose zones nest in a name-constrained domain, a catalog role
 // with no names, a domain below a generation that is not active, and a
-// pending domain that is no DNS domain or shares its domain mount.
+// pending domain that is no DNS domain, shares its domain mount, or is a
+// predecessor.
+//
+// A successor ([DNSTrustDomain.SuccessorOf]) derives like any other domain,
+// independently of its predecessor: pending until its intermediate is
+// signed, then in full beside it, each with its own mounts and issuers. A
+// catalog name of either may be one of the other's names, and no third
+// domain's.
 //
 // Each domain derives under its own root generation: with several active
 // generations (one root per party), a domain's intermediate, its artifacts
@@ -181,7 +204,11 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 		return nil, err
 	}
 
-	pending, err := c.pendingDomains(options.PendingDomains)
+	if err := c.credentialRoleEnvironmentsKnown(environments); err != nil {
+		return nil, err
+	}
+
+	pending, err := c.pendingDomains(options.PendingDomains, options.ImportedDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -191,9 +218,13 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 	for i := range c.TrustDomains.DNS {
 		domain := &c.TrustDomains.DNS[i]
 
-		generation, err := c.activeRootOf(domain.Name, domain.RootGeneration)
-		if err != nil {
-			return nil, err
+		var generation *RootGeneration
+
+		if !domain.HasExternalRoot() {
+			generation, err = c.activeRootOf(domain.Name, domain.RootGeneration)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		authority := c.dnsDomainAuthority(domain, generation)
@@ -243,7 +274,7 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 				continue
 			}
 
-			authority, err := c.dnsIssuingAuthority(domain, c.RootGeneration(domain.RootGeneration), environment)
+			authority, err := c.dnsIssuingAuthority(domain, c.issuingOrganization(domain), environment)
 			if err != nil {
 				return nil, err
 			}
@@ -279,15 +310,47 @@ func (c *Contract) DeriveWith(environments []Environment, options DeriveOptions)
 // environmentZone is one environment's zone in one DNS domain.
 type environmentZone struct{ environment, zone string }
 
-// pendingDomains checks DeriveOptions.PendingDomains and returns it as a
-// set: each a DNS trust domain, named once, with a domain mount no other
-// domain shares. A shared mount is refused because its default issuer, its
-// URLs and its CRL belong to whichever domain is authored first, and
-// signing a pending one would move them.
-func (c *Contract) pendingDomains(names []string) (map[string]bool, error) {
-	pending := make(map[string]bool, len(names))
+// pendingDomains checks DeriveOptions.PendingDomains and ImportedDomains
+// and returns the pending set: the domains PendingDomains names, and every
+// domain under an external root ImportedDomains does not name. Each is a
+// DNS trust domain, named once, no other domain's predecessor, with a
+// domain mount no other domain shares. A shared mount is refused because its
+// default issuer, its URLs and its CRL belong to whichever domain is
+// authored first, and signing a pending one would move them.
+func (c *Contract) pendingDomains(names, imported []string) (map[string]bool, error) {
+	verified := make(map[string]bool, len(imported))
+
+	for _, name := range imported {
+		domain := c.DNSTrustDomain(name)
+		if !domain.HasExternalRoot() {
+			return nil, fmt.Errorf("pki: imported domain %q is no dns trust domain under an external root", name)
+		}
+
+		if verified[name] {
+			return nil, fmt.Errorf("pki: imported domain %q is named twice", name)
+		}
+
+		verified[name] = true
+	}
 
 	for _, name := range names {
+		if c.DNSTrustDomain(name).HasExternalRoot() {
+			return nil, fmt.Errorf("pki: pending domain %s is under the external root %s: whether it is pending is read from the server "+
+				"(DeriveOptions.ImportedDomains), never listed", name, c.DNSTrustDomain(name).ExternalRoot)
+		}
+	}
+
+	all := slices.Clone(names)
+
+	for i := range c.TrustDomains.DNS {
+		if domain := &c.TrustDomains.DNS[i]; domain.HasExternalRoot() && !verified[domain.Name] {
+			all = append(all, domain.Name)
+		}
+	}
+
+	pending := make(map[string]bool, len(all))
+
+	for _, name := range all {
 		domain := c.DNSTrustDomain(name)
 		if domain == nil {
 			return nil, fmt.Errorf("pki: pending domain %q is no dns trust domain of the contract", name)
@@ -298,6 +361,15 @@ func (c *Contract) pendingDomains(names []string) (map[string]bool, error) {
 		}
 
 		pending[name] = true
+
+		// A predecessor is live by definition: pending, it would derive
+		// nothing, and every environment it reaches would lose its issuing
+		// CAs, roles and logins before its successor is signed (ADR 0010).
+		if successor := c.Successor(name); successor != nil {
+			return nil, fmt.Errorf("pki: pending domain %s is the predecessor of %s: "+
+				"a predecessor stays signed until it is removed; the successor is the one that is pending",
+				name, successor.Name)
+		}
 
 		for i := range c.TrustDomains.DNS {
 			other := &c.TrustDomains.DNS[i]
@@ -507,8 +579,18 @@ func nameConstraints(dnsDomains, uriDomains []string) *model.NameConstraints {
 	}
 }
 
+// dnsDomainAuthority is a DNS domain's intermediate: committed under its
+// root generation, or, with a nil generation, imported under its external
+// root.
 func (c *Contract) dnsDomainAuthority(domain *DNSTrustDomain, generation *RootGeneration) Authority {
 	intermediate := &domain.DomainIntermediate
+
+	external, imported, artifact := true, false, ""
+	if generation == nil {
+		external, imported = false, true
+	} else {
+		artifact = c.ArtifactPath(IntermediateArtifactName(generation.ID, domain.Name, ""))
+	}
 
 	return Authority{
 		Domain:              domain.Name,
@@ -522,11 +604,23 @@ func (c *Contract) dnsDomainAuthority(domain *DNSTrustDomain, generation *RootGe
 		TTL:                 domain.Lifetimes.DomainIntermediate,
 		MaxPathLength:       intermediate.MaxPathLen,
 		PermittedDNSDomains: slices.Clone(intermediate.PermittedDNSDomains),
-		External:            true,
-		ArtifactPath:        c.ArtifactPath(IntermediateArtifactName(generation.ID, domain.Name, "")),
+		External:            external,
+		Imported:            imported,
+		ArtifactPath:        artifact,
 		mountDescription: describe(domain.Placement.DomainMountDescription, defaultDomainMountDescription,
 			intermediate.Subject.CommonName, domain.Name, ""),
 	}
+}
+
+// issuingOrganization is the organization of a DNS domain's issuing CAs:
+// its root generation's, or, under an external root (whose certificate the
+// derivation does not read), its intermediate's own.
+func (c *Contract) issuingOrganization(domain *DNSTrustDomain) string {
+	if domain.HasExternalRoot() {
+		return domain.DomainIntermediate.Subject.Organization
+	}
+
+	return c.RootGeneration(domain.RootGeneration).Certificate.Subject.Organization
 }
 
 func (c *Contract) uriDomainAuthority(domain *URITrustDomain, generation *RootGeneration) Authority {
@@ -568,7 +662,7 @@ func zoneOf(environment *Environment, domain string) (string, error) {
 	return zone, nil
 }
 
-func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, generation *RootGeneration, environment *Environment) (Authority, error) {
+func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, organization string, environment *Environment) (Authority, error) {
 	zone, err := zoneOf(environment, domain.Name)
 	if err != nil {
 		return Authority{}, err
@@ -636,6 +730,9 @@ func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, generation *RootG
 
 	for i := range domain.CredentialRoles {
 		authored := &domain.CredentialRoles[i]
+		if !authored.Reaches(environment.Name) {
+			continue
+		}
 
 		credentials = append(credentials, model.CredentialRole{
 			Name:          authored.Name,
@@ -659,7 +756,7 @@ func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, generation *RootG
 		Mount:               domain.IssuingMountPath(),
 		Issuer:              issuer,
 		CommonName:          commonName,
-		Organization:        generation.Certificate.Subject.Organization,
+		Organization:        organization,
 		KeyCurve:            c.Global.KeyCurve,
 		TTL:                 domain.Lifetimes.ClusterIntermediate,
 		MaxPathLength:       intermediate.MaxPathLen - 1,
@@ -670,6 +767,35 @@ func (c *Contract) dnsIssuingAuthority(domain *DNSTrustDomain, generation *RootG
 		mountDescription: describe(domain.Placement.IssuingMountDescription, defaultIssuingMountDescription,
 			commonName, domain.Name, environment.Name),
 	}, nil
+}
+
+// credentialRoleEnvironmentsKnown refuses a credential role that names an
+// environment the estate does not have. Validation cannot: a domain that
+// lists no environments reaches every one the estate passes in, which only
+// the derivation knows. Without this a misspelled name would derive the
+// role nowhere, silently.
+func (c *Contract) credentialRoleEnvironmentsKnown(environments []Environment) error {
+	known := make(map[string]struct{}, len(environments))
+	for i := range environments {
+		known[environments[i].Name] = struct{}{}
+	}
+
+	for i := range c.TrustDomains.DNS {
+		domain := &c.TrustDomains.DNS[i]
+
+		for j := range domain.CredentialRoles {
+			role := &domain.CredentialRoles[j]
+
+			for _, environment := range role.Environments {
+				if _, ok := known[environment]; !ok {
+					return fmt.Errorf("pki: trustDomains.dns[%s].credentialRoles[%d].environments names %q, which is no environment of the estate",
+						domain.Name, j, environment)
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 func (c *Contract) uriIssuingAuthority(domain *URITrustDomain, generation *RootGeneration, environment *Environment) (Authority, error) {
@@ -795,6 +921,7 @@ func (a *Authority) issuer() model.PKIIssuer {
 		NameConstraints: nameConstraints(a.PermittedDNSDomains, a.PermittedURIDomains),
 		SignedBy:        a.SignedBy,
 		External:        a.External,
+		Imported:        a.Imported,
 	}
 }
 

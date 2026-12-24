@@ -8,6 +8,20 @@
 {{- $sel := list (printf "namespace=%s" (toJson $ns)) }}
 {{- with $a.selector }}{{- $sel = append $sel . }}{{- end }}
 {{- $s := join "," $sel }}
+{{- /* The transition scrape (serverMetrics.podMonitor.transition) is a second
+       PodMonitor, so a second job, over the same pods: during a listener
+       certificate move every pod is scraped by exactly one of the two, and
+       outside one possibly by both. Then every rule reads the pod, not the
+       series: `max without (job)` folds the two jobs' series of one pod into
+       one (a pod that one job cannot scrape is read through the other) and
+       keeps every other label. With one job nothing is wrapped, so the
+       expressions stay as they are without a transition. */}}
+{{- $pmv := .Values.serverMetrics.podMonitor }}
+{{- $tr := $pmv.transition | default dict }}
+{{- $two := and ($pmv.enabled | default false) ($tr.enabled | default false) | ternary true false }}
+{{- $jobs := $pmv.name }}
+{{- if $two }}{{- $jobs = printf "(%s|%s)" $pmv.name ($tr.name | default (printf "%s-transition" $pmv.name)) }}{{- end }}
+{{- $per := ternary "max without (job) (%s)" "%s" $two }}
 {{- $rules := list }}
 {{- /* Each rule: a dict of cfg, alert, expr, summary, description. The
        metric names are OpenBAO's own (docs/internals/telemetry): the
@@ -23,46 +37,46 @@
        counts. */}}
 {{- if $r.sealed.enabled }}
 {{- $rules = append $rules (dict "cfg" $r.sealed "alert" "OpenBAOSealed"
-  "expr" (printf `vault_core_unsealed{%s} == 0` $s)
+  "expr" (printf `%s == 0` (printf $per (printf `vault_core_unsealed{%s}` $s)))
   "summary" `OpenBAO pod {{ $labels.pod }} is sealed`
   "description" `OpenBAO pod {{ $labels.pod }} has been sealed since before this alert's window and serves nothing. With auto-unseal it should unseal on start: look at the pod's log for the seal's error (a KMS permission, an unreachable endpoint, a missing plugin binary). Runbook: docs/server.md, "The seal as a plugin".`) }}
 {{- end }}
 {{- if $r.noActiveNode.enabled }}
 {{- $rules = append $rules (dict "cfg" $r.noActiveNode "alert" "OpenBAONoActiveNode"
-  "expr" (printf `(sum(vault_core_active{%s}) or vector(0)) < 1` $s)
+  "expr" (printf `(sum(%s) or vector(0)) < 1` (printf $per (printf `vault_core_active{%s}` $s)))
   "summary" `OpenBAO has no active node`
   "description" (printf `No OpenBAO pod reports itself active: no leader is elected, or none can be scraped. Every client is failing. Check for a lost Raft quorum (kubectl -n %s get pods; the pods' log for "election") and for sealed pods.` $ns)) }}
 {{- end }}
 {{- if $r.raftUnhealthy.enabled }}
 {{- $c := $r.raftUnhealthy }}
 {{- $rules = append $rules (dict "cfg" $c "alert" "OpenBAORaftUnhealthy"
-  "expr" (printf `count(vault_autopilot_node_healthy{%s} == 1 and on (namespace, pod) vault_core_active{%s} == 1) < %d or min(vault_autopilot_healthy{%s} and on (namespace, pod) vault_core_active{%s} == 1) < 1` $s $s (int $c.minHealthyVoters) $s $s)
+  "expr" (printf `count(%s == 1 and on (namespace, pod) vault_core_active{%s} == 1) < %d or min(vault_autopilot_healthy{%s} and on (namespace, pod) vault_core_active{%s} == 1) < 1` (printf $per (printf `vault_autopilot_node_healthy{%s}` $s)) $s (int $c.minHealthyVoters) $s $s)
   "summary" (printf `OpenBAO has fewer than %d healthy Raft voters` (int $c.minHealthyVoters))
   "description" (printf `Autopilot (read from the active node) counts fewer than %d healthy voters, or reports the cluster unhealthy. One more failure may cost quorum. See which node: bao operator raft autopilot state (needs a token); then that pod's log and storage.` (int $c.minHealthyVoters))) }}
 {{- end }}
 {{- if $r.raftCommitLag.enabled }}
 {{- $c := $r.raftCommitLag }}
 {{- $rules = append $rules (dict "cfg" $c "alert" "OpenBAORaftCommitLag"
-  "expr" (printf `vault_raft_storage_follower_applied_index_delta{%s} > %d and on (namespace, pod) vault_core_active{%s} == 0` $s (int $c.maxIndexDelta) $s)
+  "expr" (printf `%s > %d and on (namespace, pod) vault_core_active{%s} == 0` (printf $per (printf `vault_raft_storage_follower_applied_index_delta{%s}` $s)) (int $c.maxIndexDelta) $s)
   "summary" `OpenBAO pod {{ $labels.pod }} is {{ $value }} Raft log entries behind the leader`
   "description" `Pod {{ $labels.pod }} has applied {{ $value }} fewer Raft log entries than the leader for longer than this alert's window. A follower that cannot keep up is a slow disk, a network problem between pods, or a node under memory pressure; it cannot take over cleanly while it lags.`) }}
 {{- end }}
 {{- if $r.auditFailures.enabled }}
 {{- $rules = append $rules (dict "cfg" $r.auditFailures "alert" "OpenBAOAuditLogFailures"
-  "expr" (printf `increase(vault_audit_log_request_failure{%s}[5m]) > 0 or increase(vault_audit_log_response_failure{%s}[5m]) > 0` $s $s)
+  "expr" (printf `%s > 0 or %s > 0` (printf $per (printf `increase(vault_audit_log_request_failure{%s}[5m])` $s)) (printf $per (printf `increase(vault_audit_log_response_failure{%s}[5m])` $s)))
   "summary" `OpenBAO audit devices are failing on {{ $labels.pod }}`
   "description" `An audit log request or response failed on pod {{ $labels.pod }}. OpenBAO refuses the request it cannot audit, so clients see errors and no audit trail exists for them. Look at the audit device the pod declares (a stdout device fails when the log pipe is blocked) and at the pod's log.`) }}
 {{- end }}
 {{- if $r.highLatency.enabled }}
 {{- $c := $r.highLatency }}
 {{- $rules = append $rules (dict "cfg" $c "alert" "OpenBAOHighRequestLatency"
-  "expr" (printf `vault_core_handle_request{%s,quantile="0.99"} > %d` $s (int $c.thresholdMilliseconds))
+  "expr" (printf `%s > %d` (printf $per (printf `vault_core_handle_request{%s,quantile="0.99"}` $s)) (int $c.thresholdMilliseconds))
   "summary" `OpenBAO p99 request latency on {{ $labels.pod }} is {{ $value | printf "%.0f" }} ms`
   "description" `The 99th percentile of non-login request handling time on pod {{ $labels.pod }} has been above this alert's threshold for longer than its window. Suspects: storage latency (the Raft disk), a burst of large requests, an audit device that blocks, or CPU throttling at the pod's limit.`) }}
 {{- end }}
 {{- if $r.scrapeDown.enabled }}
 {{- $rules = append $rules (dict "cfg" $r.scrapeDown "alert" "OpenBAOMetricsDown"
-  "expr" (printf `up{%s,job=~%s} == 0` $s (toJson (printf ".+/%s" $.Values.serverMetrics.podMonitor.name)))
+  "expr" (printf `%s == 0` (printf $per (printf `up{%s,job=~%s}` $s (toJson (printf ".+/%s" $jobs)))))
   "summary" `OpenBAO pod {{ $labels.pod }} cannot be scraped`
   "description" `The scrape of pod {{ $labels.pod }} fails, so its alerts cannot fire. The pod is down, its listener's certificate no longer verifies against the CA the scrape reads, or the network policy no longer admits the scraper.`) }}
 {{- end }}

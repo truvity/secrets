@@ -1,0 +1,25 @@
+# A listener certificate move: the main scrape verifies the new name against
+# the new CA (server.tlsSecretName), the transition scrape the old name
+# against the old CA, so every pod, restarted or not, passes exactly one of
+# the two. The alerts read both jobs: a pod is down only when neither scrape
+# reaches it, and a pod both reach counts once.
+namespace: openbao
+server:
+  tlsServerName: openbao.example.internal
+networkPolicy:
+  enabled: true
+  clientCidrs:
+    - 10.0.0.0/16
+serverMetrics:
+  enabled: true
+  podMonitor:
+    transition:
+      enabled: true
+      tlsServerName: openbao-old.example.internal
+      caSecretName: openbao-old-tls
+  alerts:
+    enabled: true
+    format: vmrule
+    ruleLabels:
+      team: platform
+    selector: 'k8s_cluster_name="example"'

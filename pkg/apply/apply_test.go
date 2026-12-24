@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"sort"
@@ -90,6 +91,19 @@ func (m *mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.Prop
 		}
 	}
 
+	// A signature answers with its certificate, its signer and the
+	// signer's chain, as the server does (the chain repeats the signer's
+	// certificate, and here also this certificate, which the result drops).
+	if args.TypeToken == apply.TypePKIRootSignIntermediate {
+		state["certificate"] = resource.NewStringProperty(certificatePEM(args.Name))
+		state["issuingCa"] = resource.NewStringProperty(certificatePEM(args.Name + "-signer"))
+		state["caChains"] = resource.NewArrayProperty([]resource.PropertyValue{
+			resource.NewStringProperty(certificatePEM(args.Name)),
+			resource.NewStringProperty(certificatePEM(args.Name + "-signer")),
+			resource.NewStringProperty(certificatePEM("chain-root")),
+		})
+	}
+
 	state["importedIssuers"] = resource.NewArrayProperty([]resource.PropertyValue{resource.NewStringProperty(args.Name + "#imported")})
 
 	return args.Name + "_id", state, nil
@@ -118,6 +132,11 @@ func (m *mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	}
 
 	return out, nil
+}
+
+// certificatePEM is a certificate block that names its owner.
+func certificatePEM(name string) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(name)}))
 }
 
 func (m *mocks) sorted() []registered {
@@ -205,6 +224,43 @@ func deployWith(t *testing.T, m *mocks, desired *model.Desired, opts apply.Optio
 	return m, result, err
 }
 
+// deployChains is deploy with the value of every issuing certificate read
+// inside the run, where an output resolves.
+func deployChains(t *testing.T, desired *model.Desired, opts apply.Options) (*mocks, *apply.Result, map[string]string, error) {
+	t.Helper()
+
+	var (
+		mu     sync.Mutex
+		result *apply.Result
+		chains = map[string]string{}
+		m      = &mocks{}
+	)
+
+	err := pulumi.RunErr(func(c *pulumi.Context) error {
+		var err error
+
+		result, err = apply.Deploy(c, desired, opts)
+		if err != nil {
+			return err
+		}
+
+		for name, chain := range result.IssuingCertificates {
+			chain.ApplyT(func(v string) string {
+				mu.Lock()
+				defer mu.Unlock()
+
+				chains[name] = v
+
+				return v
+			})
+		}
+
+		return nil
+	}, pulumi.WithMocks("example", "openbao-config", m))
+
+	return m, result, chains, err
+}
+
 // Every resource the example registers -- its type, its logical name, its
 // protection, what it waits for and every input -- as a file a pull
 // request shows. The names are the adoption contract: a change here is a
@@ -259,6 +315,45 @@ func TestResultCarriesTheOutputs(t *testing.T) {
 	assert.Contains(t, result.SSHCAPublicKeys, apply.MountRef{Namespace: "dev", Path: "ssh"})
 	assert.Contains(t, result.SSHHostCAPublicKeys, apply.MountRef{Namespace: "dev", Path: "ssh-host"})
 	assert.NotNil(t, result.Provider)
+}
+
+// Every issuing CA the apply had signed is in the result with its chain,
+// leaf first and each certificate once; an external issuer, a self-signed
+// root and an imported issuer are not.
+func TestResultCarriesTheIssuingCertificates(t *testing.T) {
+	m, result, chains, err := deployChains(t, withVendor(t), options())
+	require.NoError(t, err)
+
+	signed := map[string]bool{}
+
+	for _, r := range m.sorted() {
+		if r.Type == apply.TypePKIRootSignIntermediate {
+			signed[strings.TrimSuffix(r.Name, "-signed")] = true
+		}
+	}
+
+	require.Contains(t, signed, "vendor-a-dev", "a party namespace's issuing CA is signed")
+	require.Contains(t, signed, "example-dev")
+
+	assert.Len(t, result.IssuingCertificates, len(signed))
+
+	for name := range signed {
+		require.Contains(t, result.IssuingCertificates, name)
+		assert.Equal(t, certificatePEM(name+"-signed")+certificatePEM(name+"-signed-signer")+certificatePEM("chain-root"),
+			chains[name], name)
+	}
+
+	for _, name := range []string{"example-root", "example-edge"} {
+		assert.NotContains(t, result.IssuingCertificates, name)
+	}
+}
+
+// An imported issuer has no signature of the apply's either.
+func TestAnImportedIssuerHasNoIssuingCertificate(t *testing.T) {
+	_, result, _, err := deployChains(t, importedEdge(t), options())
+	require.NoError(t, err)
+
+	assert.NotContains(t, result.IssuingCertificates, "example-edge")
 }
 
 // A signature waits for its signer, its signer's pinned default and the
