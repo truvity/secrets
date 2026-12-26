@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Changed
+
+- **`pkg/custody`: every alert rule states `ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`.** CloudTrail marks KMS `Sign` and `Decrypt` as read-only, and AWS documents that read-only management events are matched only by rules in that state. Rules in the default state have been observed to receive `Sign`, so no missed alert is known; the module no longer relies on behaviour AWS does not document. The by-key and access-denied rules match every operation, so their patterns now exclude the `Describe`, `Get` and `List` calls themselves, by `eventName` prefix. **On upgrade** each existing alert rule is updated in place (its state, and for those two rules its pattern); nothing is replaced, and no other resource changes. The Sign rule's event pattern is unchanged.
+
 ## v0.66.0
 
 ### Added

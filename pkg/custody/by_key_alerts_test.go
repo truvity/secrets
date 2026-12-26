@@ -2,6 +2,8 @@ package custody
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -39,7 +41,7 @@ func TestDeployWithAnAlertQueueAddsTheByKeyRuleInBothRegions(t *testing.T) {
 			sign++
 		case testAlertName + byKeyRuleSuffix:
 			byKey++
-			assert.Empty(t, pattern.Detail.EventName, "the by-key rule matches every operation")
+			assert.Len(t, pattern.Detail.EventName, 1, "every operation but the metadata reads")
 			assert.Equal(t, []string{"kms.amazonaws.com"}, pattern.Detail.EventSource)
 			require.Len(t, pattern.Detail.Or, 2)
 			for _, arn := range pattern.Detail.Or[0].Resources.ARN {
@@ -100,7 +102,7 @@ func TestByKeyEventPatternMatchesEveryNameOfTheKey(t *testing.T) {
 	require.NoError(t, err)
 	var pattern signPattern
 	require.NoError(t, json.Unmarshal([]byte(raw), &pattern))
-	assert.Empty(t, pattern.Detail.EventName)
+	assert.Equal(t, []any{map[string]any{"anything-but": map[string]any{"prefix": []any{"Describe", "Get", "List"}}}}, pattern.Detail.EventName)
 	assert.Equal(t, []string{"aws.kms"}, pattern.Source)
 	require.Len(t, pattern.Detail.Or, 2)
 	assert.Equal(t, []string{primaryKeyARN, primaryAliasARN}, pattern.Detail.Or[0].Resources.ARN)
@@ -175,13 +177,113 @@ func TestNoAccessDeniedRuleWithoutAnAlertQueue(t *testing.T) {
 	}
 }
 
-// Every rule keeps EventBridge's default state, ENABLED: it drops CloudTrail's
-// Describe/Get/List reads, which scanners make on every key all day, and still
-// receives Sign, Decrypt and every write (the 2026-11-29 root signings did
-// trigger the Sign rule).
-func TestAlertRulesSkipMetadataReads(t *testing.T) {
-	for _, rule := range deploy(t, byKeyArgs())["aws:cloudwatch/eventRule:EventRule"] {
-		state := rule.Inputs["state"]
-		assert.False(t, state.HasValue() && state.StringValue() != "", rule.Inputs["name"].StringValue())
+// AWS documents that read-only management events, Sign and Decrypt among them,
+// are matched only by rules in this state, so every rule states it.
+func TestAlertRulesReceiveReadOnlyManagementEvents(t *testing.T) {
+	rules := deploy(t, byKeyArgs())["aws:cloudwatch/eventRule:EventRule"]
+	require.Len(t, rules, 6)
+	for _, rule := range rules {
+		assert.Equal(t, "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS", rule.Inputs["state"].StringValue(), rule.Inputs["name"].StringValue())
 	}
+}
+
+// Such a rule also receives the metadata reads scanners make all day, so the
+// patterns that watch every operation must exclude them themselves.
+func TestByKeyAndAccessDeniedPatternsSkipMetadataReads(t *testing.T) {
+	byKey, err := byKeyEventPattern(primaryKeyARN, "mrk-primary", "alias/x", primaryAliasARN)
+	require.NoError(t, err)
+	denied, err := accessDeniedEventPattern()
+	require.NoError(t, err)
+
+	// event is a CloudTrail record naming the key in resources or, without
+	// them, only in requestParameters.
+	event := func(name, errorCode string, inResources bool) map[string]any {
+		detail := map[string]any{"eventSource": "kms.amazonaws.com", "eventName": name}
+		if inResources {
+			detail["resources"] = []any{map[string]any{"ARN": primaryKeyARN}}
+		} else {
+			detail["requestParameters"] = map[string]any{"keyId": "alias/x"}
+		}
+		if errorCode != "" {
+			detail["errorCode"] = errorCode
+		}
+		return map[string]any{"source": "aws.kms", "detail-type": "AWS API Call via CloudTrail", "detail": detail}
+	}
+
+	for _, inResources := range []bool{true, false} {
+		for _, name := range []string{"Sign", "Decrypt"} {
+			assert.True(t, patternMatches(t, byKey, event(name, "", inResources)), name)
+			assert.False(t, patternMatches(t, denied, event(name, "", inResources)), name)
+		}
+		assert.True(t, patternMatches(t, byKey, event("Sign", "AccessDenied", inResources)))
+		assert.True(t, patternMatches(t, denied, event("Sign", "AccessDenied", inResources)))
+		for _, name := range []string{"DescribeKey", "GetKeyPolicy", "ListAliases"} {
+			assert.False(t, patternMatches(t, byKey, event(name, "", inResources)), name)
+			assert.False(t, patternMatches(t, byKey, event(name, "AccessDenied", inResources)), name)
+			assert.False(t, patternMatches(t, denied, event(name, "AccessDenied", inResources)), name)
+		}
+	}
+
+	// The eventName matcher and the "$or" are both required.
+	other := event("Sign", "", true)
+	other["detail"].(map[string]any)["resources"] = []any{map[string]any{"ARN": replicaKeyARN}}
+	assert.False(t, patternMatches(t, byKey, other), "Sign on another key")
+}
+
+// patternMatches evaluates the subset of the EventBridge pattern language these
+// rules use: exact values, prefix, anything-but with a list of prefixes, and
+// "$or". Any other operator fails the test.
+func patternMatches(t *testing.T, pattern string, event map[string]any) bool {
+	t.Helper()
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(pattern), &parsed))
+	return fieldsMatch(t, parsed, event)
+}
+
+func fieldsMatch(t *testing.T, pattern map[string]any, event any) bool {
+	t.Helper()
+	// An array in an event matches if any of its elements does.
+	if elements, ok := event.([]any); ok {
+		return slices.ContainsFunc(elements, func(element any) bool { return fieldsMatch(t, pattern, element) })
+	}
+	object, _ := event.(map[string]any)
+	for field, want := range pattern {
+		switch want := want.(type) {
+		case []any:
+			if field == "$or" {
+				if !slices.ContainsFunc(want, func(branch any) bool { return fieldsMatch(t, branch.(map[string]any), object) }) {
+					return false
+				}
+				continue
+			}
+			value, ok := object[field].(string)
+			if !ok || !slices.ContainsFunc(want, func(matcher any) bool { return valueMatches(t, matcher, value) }) {
+				return false
+			}
+		case map[string]any:
+			if !fieldsMatch(t, want, object[field]) {
+				return false
+			}
+		default:
+			t.Fatalf("unsupported pattern at %q: %v", field, want)
+		}
+	}
+	return true
+}
+
+func valueMatches(t *testing.T, matcher any, value string) bool {
+	t.Helper()
+	if literal, ok := matcher.(string); ok {
+		return value == literal
+	}
+	operator, _ := matcher.(map[string]any)
+	if prefix, ok := operator["prefix"].(string); ok && len(operator) == 1 {
+		return strings.HasPrefix(value, prefix)
+	}
+	but, _ := operator["anything-but"].(map[string]any)
+	if prefixes, ok := but["prefix"].([]any); ok && len(operator) == 1 && len(but) == 1 {
+		return !slices.ContainsFunc(prefixes, func(prefix any) bool { return strings.HasPrefix(value, prefix.(string)) })
+	}
+	t.Fatalf("unsupported matcher %v", matcher)
+	return false
 }

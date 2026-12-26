@@ -18,9 +18,12 @@ import (
 // refused Decrypt, a grant, a new tag or alias) is also something a human
 // should see: the by-key rule matches every KMS call that names the key,
 // whatever the operation and whether it succeeded, except the plain metadata
-// reads (Describe, Get, List), which scanners make all day. Both rules keep
-// EventBridge's default state, ENABLED, which drops exactly those reads and
-// still receives Sign and Decrypt.
+// reads (Describe, Get, List), which scanners make all day.
+//
+// Every rule is ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS: AWS documents
+// that read-only management events, which include Sign and Decrypt, are
+// matched only by rules in that state. Such a rule also receives the metadata
+// reads, so the by-key and access-denied patterns exclude them by eventName.
 //
 // It publishes to the same per-region topic as the Sign rule, and that topic
 // is subscribed to the alert receiver's SQS queue, so the alert reaches the
@@ -84,6 +87,7 @@ func deployByKeyAlerts(
 		Name:         pulumi.String(name),
 		Description:  pulumi.String("KMS calls on private PKI root " + scope.generation + " in " + scope.region + ", metadata reads apart"),
 		EventPattern: pattern,
+		State:        pulumi.String(ruleStateAllManagementEvents),
 		Tags:         tags,
 	}, opts...)
 	if err != nil {
@@ -111,14 +115,22 @@ func deployByKeyAlerts(
 	return nil
 }
 
+// exceptMetadataReads is the eventName matcher of the rules that watch every
+// operation: any name that does not start with Describe, Get or List.
+func exceptMetadataReads() []map[string]any {
+	return []map[string]any{{"anything-but": map[string]any{"prefix": []string{"Describe", "Get", "List"}}}}
+}
+
 // byKeyEventPattern matches every KMS call on one key, by every name a caller
-// can use to reach it (see signEventPattern), whatever the operation.
+// can use to reach it (see signEventPattern), whatever the operation, the
+// metadata reads apart.
 func byKeyEventPattern(keyARN, keyID, alias, aliasARN string) (string, error) {
 	return marshalPolicy(map[string]any{
 		"source":      []string{"aws.kms"},
 		"detail-type": []string{"AWS API Call via CloudTrail"},
 		"detail": map[string]any{
 			"eventSource": []string{"kms.amazonaws.com"},
+			"eventName":   exceptMetadataReads(),
 			"$or": []map[string]any{
 				{"resources": map[string]any{"ARN": []string{keyARN, aliasARN}}},
 				{"requestParameters": map[string]any{"keyId": []string{keyARN, aliasARN, keyID, alias}}},
@@ -159,6 +171,7 @@ func deployAccessDeniedAlert(ctx *pulumi.Context, args Args, scope accessDeniedS
 		Name:         pulumi.String(name),
 		Description:  pulumi.String("KMS calls refused with AccessDenied in the custody account, in " + scope.region),
 		EventPattern: pulumi.String(pattern),
+		State:        pulumi.String(ruleStateAllManagementEvents),
 		Tags:         tags,
 	}, opts...)
 	if err != nil {
@@ -178,13 +191,14 @@ func deployAccessDeniedAlert(ctx *pulumi.Context, args Args, scope accessDeniedS
 
 // accessDeniedEventPattern matches every KMS call refused with an AccessDenied
 // error code (AccessDenied, AccessDeniedException), whichever key it named or
-// failed to name.
+// failed to name, the metadata reads apart.
 func accessDeniedEventPattern() (string, error) {
 	return marshalPolicy(map[string]any{
 		"source":      []string{"aws.kms"},
 		"detail-type": []string{"AWS API Call via CloudTrail"},
 		"detail": map[string]any{
 			"eventSource": []string{"kms.amazonaws.com"},
+			"eventName":   exceptMetadataReads(),
 			"errorCode":   []map[string]string{{"prefix": "AccessDenied"}},
 		},
 	})
