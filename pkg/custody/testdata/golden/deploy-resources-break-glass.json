@@ -6,6 +6,7 @@
       "description": "Every kms:Sign with private PKI root example-root-2026-01 in eu-example-1",
       "eventPattern": "{\"detail\":{\"$or\":[{\"resources\":{\"ARN\":[\"arn:aws:kms:eu-example-1:111122223333:key/mrk-primary\",\"arn:aws:kms:eu-example-1:111122223333:alias/private-pki/root/example-root-2026-01\"]}},{\"requestParameters\":{\"keyId\":[\"arn:aws:kms:eu-example-1:111122223333:key/mrk-primary\",\"arn:aws:kms:eu-example-1:111122223333:alias/private-pki/root/example-root-2026-01\",\"mrk-primary\",\"alias/private-pki/root/example-root-2026-01\"]}}],\"eventName\":[\"Sign\"],\"eventSource\":[\"kms.amazonaws.com\"]},\"detail-type\":[\"AWS API Call via CloudTrail\"],\"source\":[\"aws.kms\"]}",
       "name": "private-pki-root-sign-example-root-2026-01",
+      "state": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
       "tags": {
         "scope": "sign-alert/example-root-2026-01"
       }
@@ -18,6 +19,7 @@
       "description": "Every kms:Sign with private PKI root example-root-2026-01 in eu-example-2",
       "eventPattern": "{\"detail\":{\"$or\":[{\"resources\":{\"ARN\":[\"arn:aws:kms:eu-example-2:111122223333:key/mrk-primary\",\"arn:aws:kms:eu-example-2:111122223333:alias/private-pki/root/example-root-2026-01\"]}},{\"requestParameters\":{\"keyId\":[\"arn:aws:kms:eu-example-2:111122223333:key/mrk-primary\",\"arn:aws:kms:eu-example-2:111122223333:alias/private-pki/root/example-root-2026-01\",\"mrk-primary\",\"alias/private-pki/root/example-root-2026-01\"]}}],\"eventName\":[\"Sign\"],\"eventSource\":[\"kms.amazonaws.com\"]},\"detail-type\":[\"AWS API Call via CloudTrail\"],\"source\":[\"aws.kms\"]}",
       "name": "private-pki-root-sign-example-root-2026-01",
+      "state": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
       "tags": {
         "scope": "sign-alert/example-root-2026-01"
       }

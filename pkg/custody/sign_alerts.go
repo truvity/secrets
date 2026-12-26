@@ -49,6 +49,11 @@ const (
 	serviceEvents        = "events.amazonaws.com"
 	serviceCloudWatch    = "cloudwatch.amazonaws.com"
 	subscriptionProtocol = "email"
+
+	// ruleStateAllManagementEvents is the state of every alert rule. AWS
+	// documents that read-only management events (CloudTrail marks Sign and
+	// Decrypt readOnly) reach only rules in this state.
+	ruleStateAllManagementEvents = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
 )
 
 type (
@@ -122,6 +127,7 @@ func deploySignAlerts(ctx *pulumi.Context, args Args, scope signAlertScope, extr
 		Name:         pulumi.String(name),
 		Description:  pulumi.String(description),
 		EventPattern: pattern,
+		State:        pulumi.String(ruleStateAllManagementEvents),
 		Tags:         tags,
 	}, opts...)
 	if err != nil {

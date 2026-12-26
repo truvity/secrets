@@ -148,6 +148,14 @@ in one minute breaches it; missing data, the normal state, does not.
 It is duplicated per region because a multi-region key can be signed with
 in either, and CloudTrail, EventBridge and CloudWatch are regional.
 
+Every rule the module makes has the state
+`ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`. CloudTrail marks `Sign` and
+`Decrypt` as read-only, and
+[AWS documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html)
+that read-only management events are matched only by rules in that state.
+Rules in the default state, `ENABLED`, have been observed to receive `Sign`,
+but the module does not rely on behaviour AWS does not document.
+
 Two prerequisites are outside the module. Check both before the first
 ceremony, or its signature is the one nobody hears:
 
@@ -170,11 +178,10 @@ subscribed to the queue (not raw: the receiver verifies the SNS
 envelope), so the alert reaches the on-call receiver, not only the
 `Notify` addresses. Empty, nothing changes.
 
-The rules keep EventBridge's default state, `ENABLED`. It drops CloudTrail's
-`Describe`, `Get` and `List` events and still receives `Sign`, `Decrypt` and
-every write. The metadata reads are left out on purpose: compliance scanners
-and access analyzers read every key all day, are often refused, and would bury
-the alerts that matter. The trail still records them.
+The metadata reads are left out on purpose: compliance scanners and access
+analyzers read every key all day, are often refused, and would bury the
+alerts that matter. The by-key pattern excludes them itself, by `eventName`
+prefix. The trail still records them.
 
 Expect the by-key rule to fire on a ceremony's signing and on an apply that
 changes the key. Announce both to the on-call first.

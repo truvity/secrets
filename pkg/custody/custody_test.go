@@ -77,7 +77,7 @@ type (
 		DetailType []string `json:"detail-type"`
 		Detail     struct {
 			EventSource []string `json:"eventSource"`
-			EventName   []string `json:"eventName"`
+			EventName   []any    `json:"eventName"`
 			Or          []struct {
 				Resources *struct {
 					ARN []string `json:"ARN"`
@@ -288,7 +288,7 @@ func TestDeployAlertsOnEveryRootKeySignInBothRegions(t *testing.T) {
 
 		var pattern signPattern
 		require.NoError(t, json.Unmarshal([]byte(rule.Inputs["eventPattern"].StringValue()), &pattern))
-		assert.Equal(t, []string{"Sign"}, pattern.Detail.EventName)
+		assert.Equal(t, []any{"Sign"}, pattern.Detail.EventName)
 		require.Len(t, pattern.Detail.Or, 2)
 		require.NotNil(t, pattern.Detail.Or[0].Resources)
 		for _, arn := range pattern.Detail.Or[0].Resources.ARN {
@@ -347,7 +347,7 @@ func TestSignEventPatternMatchesEveryNameOfOneKeyAndNoOtherOperation(t *testing.
 	assert.Equal(t, []string{"aws.kms"}, pattern.Source)
 	assert.Equal(t, []string{"AWS API Call via CloudTrail"}, pattern.DetailType)
 	assert.Equal(t, []string{"kms.amazonaws.com"}, pattern.Detail.EventSource)
-	assert.Equal(t, []string{"Sign"}, pattern.Detail.EventName)
+	assert.Equal(t, []any{"Sign"}, pattern.Detail.EventName)
 
 	require.Len(t, pattern.Detail.Or, 2)
 	require.NotNil(t, pattern.Detail.Or[0].Resources)
@@ -763,7 +763,7 @@ func TestDeployWithStrictRoot(t *testing.T) {
 	for _, rule := range rules {
 		var pattern signPattern
 		require.NoError(t, json.Unmarshal([]byte(rule.Inputs["eventPattern"].StringValue()), &pattern))
-		assert.Equal(t, []string{"Sign", "ScheduleKeyDeletion", "DisableKey", "ReplicateKey", "PutKeyPolicy", "UpdatePrimaryRegion"}, pattern.Detail.EventName)
+		assert.Equal(t, []any{"Sign", "ScheduleKeyDeletion", "DisableKey", "ReplicateKey", "PutKeyPolicy", "UpdatePrimaryRegion"}, pattern.Detail.EventName)
 		assert.Contains(t, rule.Inputs["description"].StringValue(), "ScheduleKeyDeletion")
 	}
 	require.Len(t, resources["aws:cloudwatch/metricAlarm:MetricAlarm"], 2)
@@ -785,7 +785,7 @@ func TestSignEventPatternWithTheStrictRootEvents(t *testing.T) {
 	require.NoError(t, err)
 	var pattern signPattern
 	require.NoError(t, json.Unmarshal([]byte(raw), &pattern))
-	assert.Equal(t, []string{"Sign", "ScheduleKeyDeletion", "DisableKey", "ReplicateKey", "PutKeyPolicy", "UpdatePrimaryRegion"}, pattern.Detail.EventName)
+	assert.Equal(t, []any{"Sign", "ScheduleKeyDeletion", "DisableKey", "ReplicateKey", "PutKeyPolicy", "UpdatePrimaryRegion"}, pattern.Detail.EventName)
 	assert.Equal(t, []string{"Sign"}, alertEventNames(false))
 }
 
