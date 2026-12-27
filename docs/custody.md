@@ -171,7 +171,10 @@ ceremony, or its signature is the one nobody hears:
 **`AlertQueueARN`** (an SQS queue ARN) adds, in each custody region, a
 second rule beside the Sign rule, `<sign alert name>-by-key`. It matches
 every KMS call that names the key, whatever the operation and whether it
-succeeded, except the plain metadata reads (`Describe`, `Get`, `List`). A
+succeeded, except the plain metadata reads (`Describe`, `Get`, `List`) and
+`SynchronizeMultiRegionKey`, which AWS itself calls about daily on every
+multi-Region key (a refused one still reaches the access-denied rule below;
+one that fails for another reason alerts nobody). A
 root has no routine use, so a refused `Decrypt`, a grant or a changed tag
 is worth a look too. It publishes to the same per-region topic, and that topic is
 subscribed to the queue (not raw: the receiver verifies the SNS

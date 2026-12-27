@@ -18,7 +18,9 @@ import (
 // refused Decrypt, a grant, a new tag or alias) is also something a human
 // should see: the by-key rule matches every KMS call that names the key,
 // whatever the operation and whether it succeeded, except the plain metadata
-// reads (Describe, Get, List), which scanners make all day.
+// reads (Describe, Get, List), which scanners make all day, and
+// SynchronizeMultiRegionKey, which AWS itself calls about daily on every
+// multi-Region key. A refused one still reaches the access-denied rule.
 //
 // Every rule is ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS: AWS documents
 // that read-only management events, which include Sign and Decrypt, are
@@ -39,6 +41,10 @@ const (
 	accessDeniedRuleName = "access-denied"
 
 	alertQueueProtocol = "sqs"
+
+	// syncEventName is AWS's own periodic copy of a multi-Region key's
+	// shared properties to its replicas.
+	syncEventName = "SynchronizeMultiRegionKey"
 )
 
 // AlertTopicARNs are the ARNs of every alert topic Deploy makes for args: one
@@ -85,7 +91,7 @@ func deployByKeyAlerts(
 
 	rule, err := cloudwatch.NewEventRule(ctx, prefix+"-rule", &cloudwatch.EventRuleArgs{
 		Name:         pulumi.String(name),
-		Description:  pulumi.String("KMS calls on private PKI root " + scope.generation + " in " + scope.region + ", metadata reads apart"),
+		Description:  pulumi.String("KMS calls on private PKI root " + scope.generation + " in " + scope.region + ", metadata reads and key synchronisation apart"),
 		EventPattern: pattern,
 		State:        pulumi.String(ruleStateAllManagementEvents),
 		Tags:         tags,
@@ -116,21 +122,24 @@ func deployByKeyAlerts(
 }
 
 // exceptMetadataReads is the eventName matcher of the rules that watch every
-// operation: any name that does not start with Describe, Get or List.
-func exceptMetadataReads() []map[string]any {
-	return []map[string]any{{"anything-but": map[string]any{"prefix": []string{"Describe", "Get", "List"}}}}
+// operation: any name that does not start with Describe, Get or List, or with
+// one of the further prefixes a rule leaves out.
+func exceptMetadataReads(further ...string) []map[string]any {
+	prefixes := append([]string{"Describe", "Get", "List"}, further...)
+
+	return []map[string]any{{"anything-but": map[string]any{"prefix": prefixes}}}
 }
 
 // byKeyEventPattern matches every KMS call on one key, by every name a caller
 // can use to reach it (see signEventPattern), whatever the operation, the
-// metadata reads apart.
+// metadata reads and SynchronizeMultiRegionKey apart.
 func byKeyEventPattern(keyARN, keyID, alias, aliasARN string) (string, error) {
 	return marshalPolicy(map[string]any{
 		"source":      []string{"aws.kms"},
 		"detail-type": []string{"AWS API Call via CloudTrail"},
 		"detail": map[string]any{
 			"eventSource": []string{"kms.amazonaws.com"},
-			"eventName":   exceptMetadataReads(),
+			"eventName":   exceptMetadataReads(syncEventName),
 			"$or": []map[string]any{
 				{"resources": map[string]any{"ARN": []string{keyARN, aliasARN}}},
 				{"requestParameters": map[string]any{"keyId": []string{keyARN, aliasARN, keyID, alias}}},
