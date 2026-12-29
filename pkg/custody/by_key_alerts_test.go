@@ -102,7 +102,7 @@ func TestByKeyEventPatternMatchesEveryNameOfTheKey(t *testing.T) {
 	require.NoError(t, err)
 	var pattern signPattern
 	require.NoError(t, json.Unmarshal([]byte(raw), &pattern))
-	assert.Equal(t, []any{map[string]any{"anything-but": map[string]any{"prefix": []any{"Describe", "Get", "List"}}}}, pattern.Detail.EventName)
+	assert.Equal(t, []any{map[string]any{"anything-but": map[string]any{"prefix": []any{"Describe", "Get", "List", syncEventName}}}}, pattern.Detail.EventName)
 	assert.Equal(t, []string{"aws.kms"}, pattern.Source)
 	require.Len(t, pattern.Detail.Or, 2)
 	assert.Equal(t, []string{primaryKeyARN, primaryAliasARN}, pattern.Detail.Or[0].Resources.ARN)
@@ -228,6 +228,50 @@ func TestByKeyAndAccessDeniedPatternsSkipMetadataReads(t *testing.T) {
 	other := event("Sign", "", true)
 	other["detail"].(map[string]any)["resources"] = []any{map[string]any{"ARN": replicaKeyARN}}
 	assert.False(t, patternMatches(t, byKey, other), "Sign on another key")
+}
+
+// AWS synchronises a multi-Region key about daily: that must not read as a
+// use of the root, while everything a caller does with it still does.
+func TestByKeyPatternSkipsTheMultiRegionKeySync(t *testing.T) {
+	byKey, err := byKeyEventPattern(primaryKeyARN, "mrk-primary", "alias/x", primaryAliasARN)
+	require.NoError(t, err)
+	denied, err := accessDeniedEventPattern()
+	require.NoError(t, err)
+
+	event := func(name, errorCode string, identity map[string]any) map[string]any {
+		detail := map[string]any{
+			"eventSource":  "kms.amazonaws.com",
+			"eventName":    name,
+			"userIdentity": identity,
+			"resources":    []any{map[string]any{"ARN": primaryKeyARN}},
+		}
+		if errorCode != "" {
+			detail["errorCode"] = errorCode
+		}
+		return map[string]any{"source": "aws.kms", "detail-type": "AWS API Call via CloudTrail", "detail": detail}
+	}
+	// Neither has a sessionContext.sessionIssuer.
+	root := map[string]any{"type": "Root"}
+	user := map[string]any{"type": "IAMUser", "userName": "someone"}
+
+	sync := event(syncEventName, "", map[string]any{"type": "AssumedRole", "invokedBy": "kms.amazonaws.com"})
+	assert.False(t, patternMatches(t, byKey, sync), "successful synchronisation")
+	assert.False(t, patternMatches(t, denied, sync), "successful synchronisation")
+
+	refused := event(syncEventName, "AccessDenied", nil)
+	assert.True(t, patternMatches(t, denied, refused), "refused synchronisation")
+
+	for _, identity := range []map[string]any{root, user} {
+		for _, name := range []string{
+			"Sign", "Decrypt", "CreateGrant", "ScheduleKeyDeletion", "TagResource", "ReplicateKey", "UpdatePrimaryRegion",
+		} {
+			assert.True(t, patternMatches(t, byKey, event(name, "", identity)), name)
+		}
+		assert.True(t, patternMatches(t, byKey, event("Decrypt", "AccessDenied", identity)))
+		for _, name := range []string{"DescribeKey", "GetKeyPolicy", "ListGrants"} {
+			assert.False(t, patternMatches(t, byKey, event(name, "", identity)), name)
+		}
+	}
 }
 
 // patternMatches evaluates the subset of the EventBridge pattern language these

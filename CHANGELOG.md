@@ -5,6 +5,12 @@ heading here is a patch cut automatically for dependency bumps alone; its
 GitHub Release lists them. Both charts are released at every version, and
 from v0.2.0 on the Go module and `openbaoctl` with them.
 
+## Unreleased
+
+### Fixed
+
+- **`pkg/custody`: the by-key alert rule no longer matches `SynchronizeMultiRegionKey`.** AWS synchronises a multi-Region key about daily, and each run alerted like a use of the root. A refused synchronisation still alerts through the access-denied rule; one that fails for another reason no longer alerts. **On upgrade** each by-key rule is updated in place (its pattern and description); no other resource changes.
+
 ## v0.66.1
 
 ### Changed
